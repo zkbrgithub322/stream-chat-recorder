@@ -1,0 +1,7 @@
+{
+  "Подготовка инструментов записи отменена.": "Recording tool setup was canceled.",
+  "Загружаем инструмент записи {tool}…": "Downloading the {tool} recording tool…",
+  "Инструмент записи {tool} готов.": "The {tool} recording tool is ready.",
+  "Автоматическая установка инструментов доступна в сборке Windows x64.": "Automatic tool installation is available in the Windows x64 build.",
+  "Не удалось подготовить инструмент {tool}. Проверьте подключение к GitHub и свободное место на диске, затем повторите попытку.": "Could not set up {tool}. Check your connection to GitHub and available disk space, then try again."
+}

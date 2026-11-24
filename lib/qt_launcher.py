@@ -24,7 +24,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication, QFileDialog
 
 from lib.app_version import DISPLAY_VERSION
-from lib.app_paths import APP_NAME, config_path, data_dir, default_recording_directory, resource_path
+from lib.app_paths import APP_NAME, config_path, data_dir, default_recording_directory, launcher_executable, resource_path
 from lib.i18n import install_qml_translation, tr, ui_language
 from lib import recording_sessions, twitch_user_service as channels, windows_startup
 from lib.chat_position_gui import (
@@ -913,7 +913,9 @@ class Launcher(QObject):
             return
         try:
             if key == "autostart":
-                windows_startup.set_autostart(value, argv=[*self._launcher_command(windowed=True), "--tray"])
+                command = ([str(launcher_executable())] if getattr(sys, "frozen", False)
+                           else self._launcher_command(windowed=True))
+                windows_startup.set_autostart(value, argv=[*command, "--tray"])
             else:
                 save_gui_settings({key: value})
         except (OSError, ValueError) as error:

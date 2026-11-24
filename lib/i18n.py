@@ -26,7 +26,7 @@ def ui_language() -> str:
 @lru_cache(maxsize=1)
 def _english_messages() -> dict:
     messages = {}
-    for name in ("python_en.json", "python_core_en.json", "python_editor_en.json"):
+    for name in ("python_en.json", "python_core_en.json", "python_editor_en.json", "python_tools_en.json"):
         path = resource_path("translations", name)
         if path.is_file():
             messages.update(json.loads(path.read_text(encoding="utf-8")))

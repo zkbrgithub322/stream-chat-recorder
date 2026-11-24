@@ -11,6 +11,10 @@ APP_NAME = "Stream & Chat Recorder"
 APP_ID = "StreamChatRecorder"
 DATA_DIR_ENV = "STREAMCHATRECORDER_DATA_DIR"
 DOWNLOAD_DIR_ENV = "STREAMCHATRECORDER_DOWNLOAD_DIR"
+AUTO_TOOLS_ENV = "STREAMCHATRECORDER_AUTO_TOOLS"
+BOOTSTRAP_EXE_ENV = "STREAMCHATRECORDER_BOOTSTRAP_EXE"
+RECORDING_TOOLS = ("yt-dlp", "ffmpeg", "ffprobe")
+CHAT_RENDERING_TOOLS = ("ffmpeg", "ffprobe", "TwitchDownloaderCLI")
 
 
 def program_dir() -> Path:
@@ -50,9 +54,35 @@ def default_recording_directory() -> Path:
     return Path(selected).expanduser().resolve() if selected else Path.home() / "Downloads"
 
 
+def launcher_executable() -> Path:
+    """Use the downloaded launcher for autostart, even from its extracted runtime."""
+    bootstrap = os.environ.get(BOOTSTRAP_EXE_ENV)
+    if bootstrap:
+        path = Path(bootstrap)
+        if path.is_absolute() and path.is_file():
+            return path
+    return Path(sys.executable)
+
+
+def automatic_tools_enabled() -> bool:
+    default = "1" if getattr(sys, "frozen", False) else "0"
+    return sys.platform == "win32" and os.environ.get(AUTO_TOOLS_ENV, default) == "1"
+
+
 def find_external_tool(name: str) -> str | None:
     filename = name + ".exe" if sys.platform == "win32" and not name.lower().endswith(".exe") else name
     adjacent = program_dir() / "tools" / filename
     if adjacent.is_file():
         return str(adjacent)
+    if os.environ.get(BOOTSTRAP_EXE_ENV):
+        adjacent = launcher_executable().parent / "tools" / filename
+        if adjacent.is_file():
+            return str(adjacent)
+    if automatic_tools_enabled():
+        # cached_tool returns None for names outside the managed release tools.
+        from lib.tool_setup import cached_tool
+
+        path = cached_tool(name)
+        if path is not None:
+            return path
     return shutil.which(filename) or shutil.which(name)

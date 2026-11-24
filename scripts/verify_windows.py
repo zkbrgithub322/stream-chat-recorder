@@ -19,11 +19,10 @@ import pefile
 from PIL import Image
 from PyInstaller.archive.readers import CArchiveReader
 
-from build_windows import APP_NAME, PACKAGE_DOCS, ROOT, TWITCHDOWNLOADER_FILES, sha256
+from build_windows import APP_NAME, PACKAGE_DOCS, ROOT
 
 
 DISPLAY_NAME = "Stream & Chat Recorder"
-RENDERER_HASH = "a4c855e0825bce18d7a47f7ba66bd0934557c45e8d763f4becb492186b4704de"
 NO_WINDOW = 0x08000000
 WAIT_TIMEOUT = 0x102
 WINDOWS = Path(os.environ["SystemRoot"])
@@ -34,18 +33,13 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def verify_package(bundle, version):
+def verify_package(bundle, version, *, verify_qml=True):
     exe = bundle / f"{APP_NAME}.exe"
     runtime = bundle / "_internal"
     require(
-        {item.name for item in bundle.iterdir()} == {exe.name, "_internal", "tools", *PACKAGE_DOCS},
+        {item.name for item in bundle.iterdir()} == {exe.name, "_internal", *PACKAGE_DOCS},
         "Unexpected files at the package root",
     )
-    tools = bundle / "tools"
-    require({item.name for item in tools.iterdir()} == set(TWITCHDOWNLOADER_FILES),
-            "Unexpected files in the tools directory")
-    require(sha256(tools / "TwitchDownloaderCLI.exe") == RENDERER_HASH,
-            "Unexpected chat renderer binary")
 
     with pefile.PE(str(exe), fast_load=True) as pe:
         pe.parse_data_directories([pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_RESOURCE"]])
@@ -61,7 +55,7 @@ def verify_package(bundle, version):
                 "Unexpected Windows executable metadata")
 
     archive = CArchiveReader(str(exe)).open_embedded_archive("PYZ.pyz")
-    require("stream_chat_recorder" in archive.toc and "lib.qt_launcher" in archive.toc,
+    require({"stream_chat_recorder", "lib.qt_launcher", "lib.tool_setup"}.issubset(archive.toc),
             "Missing recorder modules in the package")
     require(not any(name.split(".")[0] in {
         "vod_recovery", "vod_recovery_gui", "video_compressor", "selenium",
@@ -70,22 +64,24 @@ def verify_package(bundle, version):
 
     for name in (
         "qml/Main.qml", "translations/qml_en.qm", "translations/python_en.json",
-        "CHANGELOG.md", "CHANGELOG.ru.md",
+        "CHANGELOG.md", "CHANGELOG.ru.md", "translations/python_tools_en.json",
         "assets/icon.ico", "PySide6/plugins/platforms/qwindows.dll",
         "PySide6/translations/qtbase_ru.qm", "licenses/Qt/NOTICE.md",
         "licenses/Python/LICENSE.txt", "lib/assets/preview_fonts/OFL.txt",
     ):
         require((runtime / name).is_file(), f"Missing package resource: {name}")
-    for qml in (ROOT / "qml").iterdir():
-        if qml.is_file() and (qml.suffix == ".qml" or qml.name == "qmldir"):
-            require((runtime / "qml" / qml.name).read_bytes() == qml.read_bytes(),
-                    f"Packaged QML differs from checkout: {qml.name}")
+    if verify_qml:
+        for qml in (ROOT / "qml").iterdir():
+            if qml.is_file() and (qml.suffix == ".qml" or qml.name == "qmldir"):
+                require((runtime / "qml" / qml.name).read_bytes() == qml.read_bytes(),
+                        f"Packaged QML differs from checkout: {qml.name}")
     for path in runtime.rglob("*"):
         relative = path.relative_to(runtime)
         parts = {part.casefold() for part in relative.parts}
         lower = path.name.casefold()
         require(not parts.intersection({"config", "logs", "sessions", "cache", ".git", "handoffs"})
-                and lower not in {"direct_url.json", "libcrypto-3-x64.dll", "libssl-3-x64.dll"}
+                and lower not in {"direct_url.json", "libcrypto-3-x64.dll", "libssl-3-x64.dll",
+                                  "ffmpeg.exe", "ffprobe.exe", "yt-dlp.exe", "twitchdownloadercli.exe"}
                 and not re.fullmatch(r"icu(?:uc|in|dt)?[0-9]*\.dll", lower)
                 and "selenium" not in lower and "undetected_chromedriver" not in lower,
                 f"Unexpected package content: {relative}")

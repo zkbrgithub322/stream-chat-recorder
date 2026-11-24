@@ -19,6 +19,7 @@ from unittest.mock import Mock, patch
 from lib import recording_runtime
 from lib import recording_sessions
 from lib import connection_policy
+from lib.app_paths import CHAT_RENDERING_TOOLS
 from lib.i18n import tr
 from lib.recording_session import RecordingSession, load_session
 
@@ -40,6 +41,7 @@ def core_functions(names, **extra):
                      sys=sys, json=json, threading=threading, datetime=datetime,
                      SimpleNamespace=types.SimpleNamespace, recording_runtime=recording_runtime,
                      connection_policy=connection_policy, tr=tr, DEFAULT_CHAT_DELAY_SECONDS=8.0,
+                     CHAT_RENDERING_TOOLS=CHAT_RENDERING_TOOLS, _prepare_tools=lambda names: None,
                      probe_recording_live_status=lambda *a, **k: "unknown",
                      finalize_part_file=lambda path: path if path and Path(path).is_file() else None,
                      logger=logging.getLogger("test.session_integration"))

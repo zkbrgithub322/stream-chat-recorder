@@ -16,8 +16,6 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = "StreamChatRecorder"
-TWITCHDOWNLOADER_SHA256 = "8b1b0695f2b1b6bf0d2535fab4b84032951cded8cf4078dfdf4d58e391c813a0"
-TWITCHDOWNLOADER_FILES = ("TwitchDownloaderCLI.exe", "COPYRIGHT.txt", "THIRD-PARTY-LICENSES.txt")
 PACKAGE_DOCS = ("LICENSE", "README.md", "README.ru.md", "THIRD_PARTY_NOTICES.md")
 
 
@@ -26,26 +24,11 @@ def sha256(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
-def add_twitchdownloader(archive, bundle):
-    if sha256(archive) != TWITCHDOWNLOADER_SHA256:
-        raise ValueError("TwitchDownloader archive does not match the official pinned release")
-    tools = bundle / "tools"
-    tools.mkdir()
-    with ZipFile(archive) as source:
-        for name in TWITCHDOWNLOADER_FILES:
-            with source.open(name) as member, (tools / name).open("xb") as output:
-                shutil.copyfileobj(member, output)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--twitchdownloader-archive", type=Path, required=True)
-    args = parser.parse_args()
+    parser.parse_args()
     if sys.platform != "win32" or platform.machine().lower() not in {"amd64", "x86_64"}:
         parser.error("A Windows x64 Python installation is required")
-    archive = args.twitchdownloader_archive.resolve(strict=True)
-    if sha256(archive) != TWITCHDOWNLOADER_SHA256:
-        parser.error("TwitchDownloader archive does not match the official pinned release")
     for name in PACKAGE_DOCS:
         if not (ROOT / name).is_file():
             parser.error(f"Missing package document: {name}")
@@ -90,7 +73,6 @@ def main():
         )
 
     bundle = package_dir / APP_NAME
-    add_twitchdownloader(archive, bundle)
     for name in PACKAGE_DOCS:
         shutil.copyfile(ROOT / name, bundle / name)
     subprocess.run(

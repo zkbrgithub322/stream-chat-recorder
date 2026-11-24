@@ -6,14 +6,17 @@
 
 ## Быстрый запуск
 
-1. Распакуйте ZIP для Windows x64 в доступную для записи папку. Каталог `_internal` должен лежать рядом с `StreamChatRecorder.exe`.
-2. Установите [yt-dlp](https://github.com/yt-dlp/yt-dlp#installation) и [FFmpeg](https://ffmpeg.org/download.html), включая `ffprobe`. Добавьте их в `PATH` или положите `yt-dlp.exe`, `ffmpeg.exe` и `ffprobe.exe` в папку `tools` рядом с программой. TwitchDownloaderCLI для рендера чата входит в ZIP.
-3. Откройте `StreamChatRecorder.exe`, добавьте канал Twitch и нажмите **«Запись»** или **«Ждать»**.
+1. Скачайте `StreamChatRecorder.exe` для Windows x64 из раздела **Releases** и поместите его в удобную папку.
+2. Откройте EXE, добавьте канал Twitch и нажмите **«Запись»** или **«Ждать»**.
 
-При русском языке интерфейса Windows приложение запускается на русском. В остальных случаях используется английский. Список каналов, настройки и сессии сохраняются в `%LOCALAPPDATA%/StreamChatRecorder` и доступны после обновления программы. Видео сохраняется в выбранной вами папке.
+При первом запуске EXE распакует библиотеки Qt в ваш профиль Windows. Для записи и обработки чата приложение при необходимости скачает недостающие yt-dlp, FFmpeg, FFprobe и TwitchDownloaderCLI у их разработчиков. Для первого скачивания нужен интернет. Приложение проверит загруженные файлы и будет использовать их повторно.
+
+При русском языке интерфейса Windows приложение запускается на русском. В остальных случаях используется английский. Список каналов, настройки и сессии хранятся в `%LOCALAPPDATA%\StreamChatRecorder` и доступны после перемещения или замены EXE. Видео сохраняется в выбранной вами папке.
 
 ## Разработка
 
-См. [руководство по сборке Windows](docs/WINDOWS_BUILD.md). Исходный код проекта доступен под [лицензией MIT](LICENSE). Внешние компоненты сохраняют [свои лицензии](THIRD_PARTY_NOTICES.md).
+Архив `*-source-with-windows-x64.zip` из раздела **Releases** содержит исходный код и готовую сборку для Windows. Распакуйте весь архив и держите `_internal` рядом с EXE. Автоматические архивы **Source code** на GitHub содержат файлы репозитория на момент создания тега. [Документация GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)
+
+См. [руководство по сборке Windows](docs/WINDOWS_BUILD.md). Исходный код проекта доступен под [лицензией MIT](LICENSE). Программа использует заменяемые библиотеки Qt и PySide6 под LGPL-3.0. [Лицензии сторонних компонентов](THIRD_PARTY_NOTICES.md)
 
 Проект вырос из расширения VodRecovery для записи эфиров. Спасибо [Shishkebaboo](https://github.com/ArdianaLeek/VodRecovery), [MacielG1](https://github.com/MacielG1/VodRecovery), Codex и Gemini.

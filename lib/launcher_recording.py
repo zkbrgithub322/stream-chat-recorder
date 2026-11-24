@@ -127,6 +127,10 @@ class RecordingState:
                 self.lifecycle_seen = True
                 self.transition(stage, fields.get("reason", ""), has_media=fields.get("has_media") == "1")
             return
+        if clean.startswith("[TOOL_SETUP_ERROR] ") and not self.stop_requested:
+            self.transition("error", "tool_setup")
+            self.detail = clean.removeprefix("[TOOL_SETUP_ERROR] ")
+            return
         if "[direct_fallback]" in lower:
             self.direct = True
             return
@@ -216,7 +220,7 @@ class RecordingState:
 
     def finish(self, returncode):
         self.active = False
-        if self.ended_offline:
+        if self.ended_offline or (self.stage == "error" and self.reason == "tool_setup"):
             return
         if returncode:
             self.transition("incomplete" if self.stage == "incomplete" else "error")
@@ -245,6 +249,8 @@ class RecordingState:
         badge, detail = STATUS.get(self.stage, STATUS["checking"])
         if self.stage == "checking" and self.reason == "media_stall":
             badge, detail = STATUS["stalled"]
+        elif self.stage == "checking" and self.reason == "tool_setup":
+            return tr("Подготовка"), tr("Загружаем инструменты записи · только при первой необходимости")
         elif self.stage == "checking" and self.reason in {"startup_timeout", "source_confirmed"}:
             detail = tr("Ожидаем первые видеоданные")
         elif self.stage == "ended":

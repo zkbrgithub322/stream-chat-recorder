@@ -21,7 +21,10 @@ import uuid
 import requests
 
 from lib import connection_policy, recording_quality, recording_runtime, recording_sessions
-from lib.app_paths import data_dir, default_recording_directory, find_external_tool
+from lib.app_paths import (
+    CHAT_RENDERING_TOOLS, RECORDING_TOOLS, automatic_tools_enabled, data_dir,
+    default_recording_directory, find_external_tool,
+)
 from lib.app_version import APP_VERSION
 from lib.i18n import tr
 from lib.chat_position_gui import is_streamer_chat_enabled, load_chat_position, prompt_chat_position_gui
@@ -51,6 +54,28 @@ def _require_tool(name):
     if path is None:
         raise FileNotFoundError(tr("Программа {name} не найдена. Установите её или поместите в папку tools.").format(name=name))
     return path
+
+
+def _prepare_tools(names, *, stop_file=None):
+    if not automatic_tools_enabled():
+        return
+    missing = [name for name in names if find_external_tool(name) is None]
+    if not missing:
+        return
+
+    from lib.tool_setup import ensure_tools
+
+    if stop_file is not None:
+        emit_recording_lifecycle("checking", "tool_setup")
+    try:
+        ensure_tools(missing, notify=lambda line: print(line, flush=True),
+                     should_stop=stop_file.is_file if stop_file is not None else None)
+    except InterruptedError:
+        raise
+    except OSError as error:
+        if stop_file is not None:
+            print(f"[TOOL_SETUP_ERROR] {error}", flush=True)
+        raise
 
 
 def get_ffmpeg_path():
@@ -133,6 +158,14 @@ def quick_record_stream(streamer_or_url, *, skip_chat_gui=False, output_dir=None
         print(tr("На диске для записей ({directory}) осталось {free_gb:.1f} ГБ.").format(directory=directory, free_gb=free_bytes / (1024 ** 3)))
     if not skip_chat_gui and is_chat_recording_enabled(channel_name):
         prompt_chat_position_gui(channel_name)
+
+    stop_file = Path(tempfile.gettempdir()) / f"stop_{session_id}.flag"
+    try:
+        _prepare_tools(RECORDING_TOOLS, stop_file=stop_file)
+    except InterruptedError:
+        stop_file.unlink(missing_ok=True)
+        emit_recording_lifecycle("cancelled", "stopped")
+        return None
 
     command = [_require_tool("yt-dlp")]
     command += _download_options(get_ffmpeg_path(), quality)
@@ -832,6 +865,12 @@ def process_chat_for_recording(finished_files, channel_name, chat_recorder, reco
     if msg_count == 0:
         print("\033[93m  No chat messages were captured during this recording.\033[0m")
         return finish_results([part_result(path, "no_chat") for path in finished_files])
+
+    try:
+        _prepare_tools(CHAT_RENDERING_TOOLS)
+    except OSError as error:
+        print(str(error), flush=True)
+        return finish_results([part_result(path, "failed", error=str(error)) for path in finished_files])
 
     print(f"\n\033[96m  Processing recorded chat ({msg_count} messages)...\033[0m")
     proxy = get_configured_proxy() if proxy is None else proxy
