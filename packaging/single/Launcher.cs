@@ -46,8 +46,9 @@ internal static class Launcher
                                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             else
             {
-                Console.OutputEncoding = new UTF8Encoding(false);
-                Console.Error.WriteLine(message + " " + error.Message);
+                using (var diagnostic = new StreamWriter(Console.OpenStandardError(),
+                                                         new UTF8Encoding(false), 256, true))
+                    diagnostic.WriteLine(message + " " + error.Message);
             }
             return 1;
         }
