@@ -47,6 +47,26 @@ with (
     QTest.qWait(100)
     try:
         assert window.title().startswith("Stream & Chat Recorder ")
+        header = window.property("header")
+        header_buttons = [
+            window.findChild(QQuickItem, name)
+            for name in ("settingsButton", "changeGlobalDirectoryButton")
+        ]
+        assert all(header_buttons)
+        for width, height in ((920, 620), (738, 620), (700, 620), (444, 500), (920, 620)):
+            window.resize(width, height)
+            QTest.qWait(35)
+            for button in header_buttons:
+                assert button.isVisible()
+                top = button.mapToItem(header, QPointF())
+                bottom = button.mapToItem(header, QPointF(button.width(), button.height()))
+                geometry = (width, height, button.objectName(), top, bottom, header.height())
+                assert 0 <= top.x() < bottom.x() <= header.width(), geometry
+                assert 0 <= top.y() < bottom.y() <= header.height() - 1, geometry
+            if width == 920:
+                assert header.height() == 79
+        window.resize(444, 500)
+        QTest.qWait(35)
         record_chat = window.findChild(QQuickItem, "recordChatToggle")
         assert record_chat.property("text") == ("Записывать чат" if ru else "Record chat")
         credits = window.findChild(QObject, "creditsDialog")

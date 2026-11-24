@@ -169,7 +169,8 @@ ApplicationWindow {
     }
 
     header: Rectangle {
-        implicitHeight: window.compactHeader ? headerLayout.implicitHeight + 16 : 79
+        implicitHeight: Math.max(window.compactHeader ? 0 : 79,
+                                 headerLayout.implicitHeight + headerLayout.verticalPadding * 2)
         color: Theme.header
 
         Rectangle {
@@ -184,9 +185,10 @@ ApplicationWindow {
             anchors.fill: parent
             anchors.leftMargin: window.outerMargin
             anchors.rightMargin: window.outerMargin
-            anchors.topMargin: window.compactHeader ? 8 : 0
-            anchors.bottomMargin: anchors.topMargin
+            anchors.topMargin: verticalPadding
+            anchors.bottomMargin: verticalPadding
             columns: brand.implicitWidth + headerActions.implicitWidth + columnSpacing <= width ? 2 : 1
+            readonly property int verticalPadding: window.compactHeader || columns === 1 ? 8 : 0
             columnSpacing: 11
             rowSpacing: 6
 
