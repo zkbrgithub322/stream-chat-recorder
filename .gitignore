@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+tools/
+config/
+cache/
+logs/
+userdata/
+*.raw.jsonl
+.env
+.env.*

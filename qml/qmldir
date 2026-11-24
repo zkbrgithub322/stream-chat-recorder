@@ -1,0 +1,3 @@
+module StreamChatRecorderUi
+singleton Theme 1.0 Theme.qml
+singleton SupportDetails 1.0 SupportDetails.qml
