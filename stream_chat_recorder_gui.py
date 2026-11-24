@@ -89,7 +89,11 @@ def save_gui_settings(data: dict):
 def _restore_cli_output_streams():
     """Windowed EXEs still need UTF-8 output when launched with redirected pipes."""
     for name, std_id in (("stdout", -11), ("stderr", -12)):
-        if getattr(sys, name) is not None:
+        existing_stream = getattr(sys, name)
+        if existing_stream is not None:
+            reconfigure = getattr(existing_stream, "reconfigure", None)
+            if reconfigure is not None:
+                reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
             continue
         stream = None
         if sys.platform == "win32":
