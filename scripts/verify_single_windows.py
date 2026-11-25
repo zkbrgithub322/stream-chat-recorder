@@ -73,12 +73,12 @@ def verify_window_bootstrap(wrapper, installed, profile, env):
                               creationflags=NO_WINDOW) as process:
             require(process.wait(timeout=30) == 0, "Wrapper could not start the GUI")
         wait_until(settings.is_file, "The English GUI probe did not save its isolated settings")
+        wait_until(lambda: not runtime_processes(inner), "The temporary GUI probe did not exit")
         preferences = json.loads(settings.read_text(encoding="utf-8"))
         require(preferences.get("recording_quality") == "1080", "Unexpected GUI probe state")
         require(preferences.get("tool_setup_prompt_dismissed") is True,
                 "The first-launch tools prompt could not be deferred")
         require(not (profile / "tools").exists(), "Tool setup ran without consent")
-        wait_until(lambda: not runtime_processes(inner), "The temporary GUI probe did not exit")
     finally:
         # Close only a failed GUI fixture whose executable is in this private profile.
         for process in runtime_processes(inner):
