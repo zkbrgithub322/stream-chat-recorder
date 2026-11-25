@@ -103,6 +103,8 @@ ApplicationWindow {
     onVisibilityChanged: {
         if (visibility === Window.Minimized && backend.settings.hide_to_tray)
             backend.requestTray()
+        if (visibility !== Window.Hidden && visibility !== Window.Minimized && backend.checkToolSetup)
+            backend.checkToolSetup()
     }
 
     Connections {
@@ -136,6 +138,12 @@ ApplicationWindow {
             window.noticeVisible = backend.notice.length > 0
             noticeTimer.restart()
         }
+    }
+
+    Connections {
+        target: backend
+        ignoreUnknownSignals: true
+        function onToolSetupRequested() { toolSetupDialog.open() }
     }
 
     Timer {
@@ -687,6 +695,13 @@ ApplicationWindow {
         id: settingsDialog
         objectName: "settingsDialog"
         onCreditsRequested: creditsDialog.open()
+    }
+    ToolSetupDialog {
+        id: toolSetupDialog
+        setup: backend.toolSetup || ({})
+        onInstallationRequested: backend.beginToolSetup()
+        onCancellationRequested: backend.cancelToolSetup()
+        onClosed: backend.dismissToolSetup()
     }
     CreditsDialog {
         id: creditsDialog

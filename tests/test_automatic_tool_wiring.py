@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 from io import StringIO
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -53,6 +54,21 @@ class AutomaticToolWiringTests(unittest.TestCase):
             prepare.assert_called_once_with(app_paths.RECORDING_TOOLS, stop_file=stop_file)
             capture.assert_not_called()
             lifecycle.assert_called_once_with("cancelled", "stopped")
+
+    def test_gui_worker_cannot_download_tools(self):
+        output = StringIO()
+        stop_file = Path(tempfile.gettempdir()) / "unused-fixture-stop.flag"
+        with (
+            patch.object(core, "automatic_tools_enabled", return_value=True),
+            patch.object(core, "find_external_tool", return_value=None),
+            patch.dict(os.environ, {app_paths.TOOL_DOWNLOADS_ENV: "0"}),
+            patch("lib.tool_setup.ensure_tools") as installer,
+            redirect_stdout(output),
+        ):
+            with self.assertRaises(FileNotFoundError):
+                core._prepare_tools(app_paths.RECORDING_TOOLS, stop_file=stop_file)
+        installer.assert_not_called()
+        self.assertIn("[TOOL_SETUP_ERROR]", output.getvalue())
 
     def test_failed_download_remains_visible_after_child_exits(self):
         output = StringIO()

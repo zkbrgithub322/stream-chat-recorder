@@ -13,7 +13,7 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe scripts\build_windows.py
 ```
 
-The build verifies `dist/release-<version>/StreamChatRecorder` and prepares its Windows ZIP and SHA-256 file. Keep `_internal` beside this EXE. The built app downloads missing recording and chat tools when needed. For development with the Python entry point, provide the tools in `tools` or on `PATH`.
+The build verifies `dist/release-<version>/StreamChatRecorder` and prepares its Windows ZIP and SHA-256 file. Keep `_internal` beside this EXE. The Windows interface checks for recording tools on launch and asks before downloading missing tools. For development with the Python entry point, provide the tools in `tools` or on `PATH`.
 
 ## Prepare the release assets
 

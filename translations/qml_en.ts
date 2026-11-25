@@ -650,6 +650,10 @@ If the requested resolution is unavailable, an available one is used.</translati
     <context>
         <name>SettingsDialog</name>
         <message>
+            <source>Инструменты для записи</source>
+            <translation>Recording tools</translation>
+        </message>
+        <message>
             <source>Настройки</source>
             <translation>Settings</translation>
         </message>
@@ -752,6 +756,133 @@ If the requested resolution is unavailable, an available one is used.</translati
         <message>
             <source>Готово</source>
             <translation>Done</translation>
+        </message>
+    </context>
+    <context>
+        <name>ToolSetupDialog</name>
+        <message>
+            <source>Инструменты для записи</source>
+            <translation>Recording tools</translation>
+        </message>
+        <message>
+            <source>Находит эфир Twitch и запускает захват.</source>
+            <translation>Finds the Twitch stream and starts capture.</translation>
+        </message>
+        <message>
+            <source>Записывает и обрабатывает видео, накладывает чат.</source>
+            <translation>Saves and processes video and overlays chat.</translation>
+        </message>
+        <message>
+            <source>Определяет формат и длительность записи.</source>
+            <translation>Reads the recording format and duration.</translation>
+        </message>
+        <message>
+            <source>Преобразует сохранённый чат в слой для видео.</source>
+            <translation>Renders saved chat as a layer for the video.</translation>
+        </message>
+        <message>
+            <source>Готово</source>
+            <translation>Done</translation>
+        </message>
+        <message>
+            <source>Требуется</source>
+            <translation>Required</translation>
+        </message>
+        <message>
+            <source>Установка</source>
+            <translation>Installing</translation>
+        </message>
+        <message>
+            <source>Ошибка</source>
+            <translation>Error</translation>
+        </message>
+        <message>
+            <source>Проверка</source>
+            <translation>Checking</translation>
+        </message>
+        <message>
+            <source>Установить недостающие инструменты для записи и обработки чата?</source>
+            <translation>Install the missing tools for recording and chat processing?</translation>
+        </message>
+        <message>
+            <source>Инструменты готовы. Можно начинать запись.</source>
+            <translation>The tools are ready. You can start recording.</translation>
+        </message>
+        <message>
+            <source>Не удалось завершить установку. Можно повторить попытку.</source>
+            <translation>Setup could not finish. You can try again.</translation>
+        </message>
+        <message>
+            <source>Установка отменена. Уже готовые инструменты сохранены.</source>
+            <translation>Setup was canceled. Tools already installed remain available.</translation>
+        </message>
+        <message>
+            <source>Автоматическая установка доступна в сборке для Windows.</source>
+            <translation>Automatic setup is available in the Windows build.</translation>
+        </message>
+        <message>
+            <source>Подготовка инструментов для записи и обработки чата.</source>
+            <translation>Preparing tools for recording and chat processing.</translation>
+        </message>
+        <message>
+            <source>Проверяем, какие инструменты уже доступны.</source>
+            <translation>Checking which tools are already available.</translation>
+        </message>
+        <message>
+            <source>Отмена установки…</source>
+            <translation>Canceling setup…</translation>
+        </message>
+        <message>
+            <source>Ожидание</source>
+            <translation>Waiting</translation>
+        </message>
+        <message>
+            <source>Загрузка</source>
+            <translation>Downloading</translation>
+        </message>
+        <message>
+            <source>Проверка файла</source>
+            <translation>Verifying file</translation>
+        </message>
+        <message>
+            <source>Подготовка</source>
+            <translation>Preparing</translation>
+        </message>
+        <message>
+            <source>Программа скачает их с GitHub и сохранит в вашем профиле Windows.</source>
+            <translation>The app will download them from GitHub and save them in your Windows profile.</translation>
+        </message>
+        <message>
+            <source>%1 · %2</source>
+            <translation>%1 · %2</translation>
+        </message>
+        <message>
+            <source>%1%</source>
+            <translation>%1%</translation>
+        </message>
+        <message>
+            <source>Прогресс установки</source>
+            <translation>Setup progress</translation>
+        </message>
+        <message>
+            <source>%1 из %2 МБ</source>
+            <translation>%1 of %2 MB</translation>
+        </message>
+        <message>
+            <source>Отменить</source>
+            <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>Позже</source>
+            <translation>Later</translation>
+        </message>
+        <message>
+            <source>Установить</source>
+            <translation>Install</translation>
+        </message>
+        <message>
+            <source>Повторить</source>
+            <translation>Retry</translation>
         </message>
     </context>
 </TS>

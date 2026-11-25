@@ -22,7 +22,7 @@ import requests
 
 from lib import connection_policy, recording_quality, recording_runtime, recording_sessions
 from lib.app_paths import (
-    CHAT_RENDERING_TOOLS, RECORDING_TOOLS, automatic_tools_enabled, data_dir,
+    CHAT_RENDERING_TOOLS, RECORDING_TOOLS, TOOL_DOWNLOADS_ENV, automatic_tools_enabled, data_dir,
     default_recording_directory, find_external_tool,
 )
 from lib.app_version import APP_VERSION
@@ -62,12 +62,13 @@ def _prepare_tools(names, *, stop_file=None):
     missing = [name for name in names if find_external_tool(name) is None]
     if not missing:
         return
-
     from lib.tool_setup import ensure_tools
 
-    if stop_file is not None:
-        emit_recording_lifecycle("checking", "tool_setup")
     try:
+        if os.environ.get(TOOL_DOWNLOADS_ENV) == "0":
+            raise FileNotFoundError(tr("Не хватает инструментов записи. Откройте «Инструменты для записи» в настройках."))
+        if stop_file is not None:
+            emit_recording_lifecycle("checking", "tool_setup")
         ensure_tools(missing, notify=lambda line: print(line, flush=True),
                      should_stop=stop_file.is_file if stop_file is not None else None)
     except InterruptedError:

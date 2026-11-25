@@ -63,7 +63,7 @@ def verify_package(bundle, version, *, verify_qml=True):
     } for name in archive.toc), "Unexpected development modules in the package")
 
     for name in (
-        "qml/Main.qml", "translations/qml_en.qm", "translations/python_en.json",
+        "qml/Main.qml", "qml/ToolSetupDialog.qml", "translations/qml_en.qm", "translations/python_en.json",
         "CHANGELOG.md", "CHANGELOG.ru.md", "translations/python_tools_en.json",
         "assets/icon.ico", "PySide6/plugins/platforms/qwindows.dll",
         "PySide6/translations/qtbase_ru.qm", "licenses/Qt/NOTICE.md",
@@ -132,7 +132,31 @@ QML_CHECK = """
         running: true
         repeat: true
         property bool checkingCredits: false
+        property bool checkedTools: false
         onTriggered: {
+            if (!checkedTools) {
+                if (backend.toolSetup.state === "checking")
+                    return
+                const title = EXPECTED_LANGUAGE === "ru" ? "Инструменты для записи" : "Recording tools"
+                if (backend.toolSetup.state !== "missing" || toolSetupDialog.title !== title
+                        || backend.toolSetup.tools.length !== 4) {
+                    console.error("Expected the missing-tools prompt.", backend.toolSetup.state, toolSetupDialog.title)
+                    Qt.exit(35)
+                    return
+                }
+                if (!EXPECT_SAVED && !toolSetupDialog.opened)
+                    return
+                if (EXPECT_SAVED && toolSetupDialog.visible) {
+                    console.error("The tool prompt reopened after being deferred.")
+                    Qt.exit(36)
+                    return
+                }
+                checkedTools = true
+                toolSetupDialog.close()
+                return
+            }
+            if (toolSetupDialog.visible)
+                return
             if (checkingCredits) {
                 if (!creditsDialog.opened)
                     return
@@ -215,9 +239,13 @@ def verify_persistence(exe, scratch, qml, original):
         require(len(histories) == len(settings) == 1, "Fixture data was written outside the test profile")
         require("alinadef" in histories[0].read_text(encoding="utf-8"),
                 "Saved streamer is missing on disk")
-        require(json.loads(settings[0].read_text(encoding="utf-8"))["recording_quality"] == "720",
-                "Saved recording quality is missing on disk")
-        print(f"{language}: first launch, localized credits, and profile preserved from a new install path", flush=True)
+        preferences = json.loads(settings[0].read_text(encoding="utf-8"))
+        require(preferences["recording_quality"] == "720", "Saved recording quality is missing on disk")
+        require(preferences.get("tool_setup_prompt_dismissed") is True,
+                "Deferring the prompt did not persist")
+        require(not (data / "tools").exists(), "Tool setup ran without consent")
+        print(f"{language}: first-launch tools prompt deferred, localized credits, and profile preserved after relocation",
+              flush=True)
     qml.write_text(original, encoding="utf-8")
 
 

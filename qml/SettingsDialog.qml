@@ -73,6 +73,14 @@ AppDialog {
             }
         }
 
+        ActionButton {
+            objectName: "settingsToolSetupButton"
+            visible: !!backend.toolSetup && backend.toolSetup.state !== "unavailable"
+            compact: dialog.compact
+            text: qsTr("Инструменты для записи")
+            onClicked: backend.openToolSetup()
+        }
+
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
 
         Label {

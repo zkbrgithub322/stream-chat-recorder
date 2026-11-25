@@ -89,6 +89,39 @@ class ToolSetupTests(unittest.TestCase):
         self.session.get.assert_called_once()
         self.assertEqual(notices.call_count, 2)
 
+    def test_reports_download_installation_and_cache_readiness(self):
+        package, contents = self.package(
+            {"extracted/bin/ffmpeg.exe": b"mpeg", "extracted/bin/ffprobe.exe": b"probe",
+             "extracted/LICENSE": b"license"},
+            archive=True,
+        )
+        self.session.get.return_value = Download(contents)
+        events = []
+
+        def on_progress(event):
+            events.append(event)
+            if event.phase == "ready":
+                self.assertIsNotNone(tool_setup.cached_tool("ffmpeg"))
+                self.assertIsNotNone(tool_setup.cached_tool("ffprobe"))
+
+        tool_setup.ensure_tools(["ffmpeg", "ffprobe"], progress=on_progress)
+        download = [event for event in events if event.phase == "downloading"]
+        installation = [event for event in events if event.phase == "installing"]
+        self.assertEqual(set(event.tool for event in events), {package.label})
+        self.assertEqual([event.phase for event in (events[0], events[-1])], ["downloading", "ready"])
+        self.assertEqual((download[0].completed, download[-1].completed), (0, len(contents)))
+        self.assertTrue(all(event.total == len(contents) for event in download))
+        installed_size = sum(member.size for member in package.files)
+        self.assertEqual((installation[0].completed, installation[-1].completed), (0, installed_size))
+        self.assertTrue(all(event.total == installed_size for event in installation))
+        self.assertLess(events.index(download[-1]), events.index(installation[0]))
+        self.assertLess(events.index(installation[-1]), len(events) - 1)
+
+        events.clear()
+        tool_setup.ensure_tools(["ffprobe"], progress=on_progress)
+        self.assertEqual(events, [tool_setup.ToolSetupProgress(package.label, "ready", 1, 1)])
+        self.session.get.assert_called_once()
+
     def test_bad_download_and_interruption_leave_no_published_binary(self):
         package, contents = self.package({"yt-dlp.exe": b"approved"})
         self.session.get.return_value = Download(b"changed!")
@@ -122,10 +155,12 @@ class ToolSetupTests(unittest.TestCase):
         self.cache.mkdir()
         lock = self.cache / f".{package.directory}.lock"
         stop = Mock(side_effect=(False, True))
+        events = []
         with tool_setup._install_lock(lock, None), ThreadPoolExecutor(max_workers=1) as pool:
-            waiting = pool.submit(tool_setup.ensure_tools, ["yt-dlp"], should_stop=stop)
+            waiting = pool.submit(tool_setup.ensure_tools, ["yt-dlp"], should_stop=stop, progress=events.append)
             with self.assertRaises(InterruptedError):
                 waiting.result(timeout=5)
+        self.assertEqual(events, [tool_setup.ToolSetupProgress(package.label, "waiting", 0, 0)])
         self.session.get.assert_not_called()
 
     def test_rejects_redirect_to_other_host_or_insecure_transport(self):

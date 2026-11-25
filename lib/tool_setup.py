@@ -23,9 +23,45 @@ from lib.i18n import tr
 
 
 _CHUNK_SIZE = 256 * 1024
+_DOWNLOAD_CHUNK_SIZE = 32 * 1024
+_PROGRESS_INTERVAL = 0.15
 _DOWNLOAD_TIMEOUT = 600
 _LOCK_TIMEOUT = 660
 _RELEASE_HOSTS = {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
+
+
+@dataclass(frozen=True)
+class ToolSetupProgress:
+    """A package's waiting, downloading, installing, or ready status.
+
+    The two active phases count bytes. Waiting is indeterminate and ready is complete.
+    """
+    tool: str
+    phase: str
+    completed: int
+    total: int
+
+
+class _PackageProgress:
+    def __init__(self, tool: str, callback: Callable[[ToolSetupProgress], None] | None):
+        self._tool = tool
+        self._callback = callback
+        self._previous = None
+        self._updated_at = 0.0
+
+    def __call__(self, phase: str, completed: int = 0, total: int = 0) -> None:
+        if self._callback is None:
+            return
+        update = ToolSetupProgress(self._tool, phase, completed, total)
+        if update == self._previous:
+            return
+        now = monotonic()
+        if (self._previous is not None and self._previous.phase == phase
+                and completed < total and now - self._updated_at < _PROGRESS_INTERVAL):
+            return
+        self._previous = update
+        self._updated_at = now
+        self._callback(update)
 
 
 @dataclass(frozen=True)
@@ -155,7 +191,8 @@ def cached_tool(name: str) -> str | None:
 
 
 @contextmanager
-def _install_lock(path: Path, should_stop: Callable[[], bool] | None):
+def _install_lock(path: Path, should_stop: Callable[[], bool] | None,
+                  on_wait: Callable[[], None] | None = None):
     import msvcrt
 
     deadline = monotonic() + _LOCK_TIMEOUT
@@ -172,6 +209,9 @@ def _install_lock(path: Path, should_stop: Callable[[], bool] | None):
                     raise
                 if monotonic() >= deadline:
                     raise TimeoutError("tool setup lock") from error
+                if on_wait is not None:
+                    on_wait()
+                    on_wait = None
                 sleep(0.2)
         try:
             yield
@@ -180,7 +220,9 @@ def _install_lock(path: Path, should_stop: Callable[[], bool] | None):
             msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def _download(package: _Package, destination: Path, should_stop: Callable[[], bool] | None) -> None:
+def _download(package: _Package, destination: Path, should_stop: Callable[[], bool] | None,
+              report: _PackageProgress) -> None:
+    report("downloading", 0, package.size)
     deadline = monotonic() + _DOWNLOAD_TIMEOUT
     url = package.url
     with requests.Session() as session:
@@ -203,7 +245,7 @@ def _download(package: _Package, destination: Path, should_stop: Callable[[], bo
                 digest = sha256()
                 received = 0
                 with destination.open("xb") as output:
-                    for chunk in response.iter_content(chunk_size=_CHUNK_SIZE):
+                    for chunk in response.iter_content(chunk_size=_DOWNLOAD_CHUNK_SIZE):
                         _check_stop(should_stop)
                         if monotonic() >= deadline:
                             raise TimeoutError("tool download")
@@ -212,17 +254,24 @@ def _download(package: _Package, destination: Path, should_stop: Callable[[], bo
                             raise ValueError("unexpected download size")
                         output.write(chunk)
                         digest.update(chunk)
+                        report("downloading", received, package.size)
                 if received != package.size or digest.hexdigest() != package.sha256:
                     raise ValueError("tool download integrity check")
                 return
     raise ValueError("too many download redirects")
 
 
-def _extract_tools(package: _Package, download: Path, staging: Path, should_stop) -> None:
+def _extract_tools(package: _Package, download: Path, staging: Path, should_stop,
+                   report: _PackageProgress) -> None:
+    _check_stop(should_stop)
+    total = sum(member.size for member in package.files)
+    report("installing", 0, total)
     if not package.archive:
         download.rename(staging / package.files[0].name)
+        report("installing", total, total)
         return
 
+    extracted = 0
     with ZipFile(download) as archive:
         names = archive.namelist()
         for member in package.files:
@@ -237,14 +286,19 @@ def _extract_tools(package: _Package, download: Path, staging: Path, should_stop
                     _check_stop(should_stop)
                     output.write(chunk)
                     digest.update(chunk)
+                    extracted += len(chunk)
+                    report("installing", extracted, total)
             if digest.hexdigest() != member.sha256:
                 raise ValueError("tool archive integrity check")
 
 
-def _install_package(root: Path, package: _Package, notify, should_stop) -> None:
+def _install_package(root: Path, package: _Package, notify, should_stop, progress) -> None:
     target = root / package.directory
-    with _install_lock(root / f".{package.directory}.lock", should_stop):
+    report = _PackageProgress(package.label, progress)
+    lock = root / f".{package.directory}.lock"
+    with _install_lock(lock, should_stop, on_wait=lambda: report("waiting")):
         if _package_ready(root, package):
+            report("ready", 1, 1)
             return
         _check_stop(should_stop)
         if notify:
@@ -254,8 +308,8 @@ def _install_package(root: Path, package: _Package, notify, should_stop) -> None
             download = work / "asset"
             staging = work / "ready"
             staging.mkdir()
-            _download(package, download, should_stop)
-            _extract_tools(package, download, staging, should_stop)
+            _download(package, download, should_stop, report)
+            _extract_tools(package, download, staging, should_stop, report)
             _check_stop(should_stop)
             previous = None
             if os.path.lexists(target):
@@ -267,6 +321,7 @@ def _install_package(root: Path, package: _Package, notify, should_stop) -> None
                 if previous is not None:
                     previous.rename(target)
                 raise
+        report("ready", 1, 1)
         if notify:
             notify(tr("Инструмент записи {tool} готов.").format(tool=package.label))
 
@@ -276,8 +331,9 @@ def ensure_tools(
     *,
     notify: Callable[[str], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
+    progress: Callable[[ToolSetupProgress], None] | None = None,
 ) -> None:
-    """Install missing managed tools. Callers resolve manually installed tools first."""
+    """Install missing managed tools, reporting progress synchronously when requested."""
     packages = dict.fromkeys(_TOOLS[name.lower().removesuffix(".exe")] for name in names)
     if not packages:
         return
@@ -287,7 +343,7 @@ def ensure_tools(
     for package in packages:
         try:
             root.mkdir(parents=True, exist_ok=True)
-            _install_package(root, package, notify, should_stop)
+            _install_package(root, package, notify, should_stop, progress)
         except InterruptedError:
             raise
         except (OSError, requests.RequestException, ValueError, BadZipFile) as error:

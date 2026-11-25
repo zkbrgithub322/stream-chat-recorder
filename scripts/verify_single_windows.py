@@ -23,9 +23,21 @@ QA = """
     Timer {
         interval: 100
         running: true
+        repeat: true
+        property bool deferred: false
         onTriggered: {
-            if (backend.uiLanguage === "en")
-                backend.setRecordingQuality("1080")
+            if (!deferred) {
+                if (!toolSetupDialog.opened)
+                    return
+                if (toolSetupDialog.title !== "Recording tools" || backend.toolSetup.state !== "missing")
+                    return
+                deferred = true
+                toolSetupDialog.close()
+                return
+            }
+            if (toolSetupDialog.visible)
+                return
+            backend.setRecordingQuality("1080")
             Qt.exit(0)
         }
     }
@@ -63,6 +75,9 @@ def verify_window_bootstrap(wrapper, installed, profile, env):
         wait_until(settings.is_file, "The English GUI probe did not save its isolated settings")
         preferences = json.loads(settings.read_text(encoding="utf-8"))
         require(preferences.get("recording_quality") == "1080", "Unexpected GUI probe state")
+        require(preferences.get("tool_setup_prompt_dismissed") is True,
+                "The first-launch tools prompt could not be deferred")
+        require(not (profile / "tools").exists(), "Tool setup ran without consent")
         wait_until(lambda: not runtime_processes(inner), "The temporary GUI probe did not exit")
     finally:
         # Close only a failed GUI fixture whose executable is in this private profile.

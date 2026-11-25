@@ -24,7 +24,11 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication, QFileDialog
 
 from lib.app_version import DISPLAY_VERSION
-from lib.app_paths import APP_NAME, config_path, data_dir, default_recording_directory, launcher_executable, resource_path
+from lib.app_paths import (
+    ALL_MANAGED_TOOLS, APP_NAME, CHAT_RENDERING_TOOLS, RECORDING_TOOLS, TOOL_DOWNLOADS_ENV,
+    automatic_tools_enabled, config_path, data_dir, default_recording_directory, find_external_tool,
+    launcher_executable, resource_path,
+)
 from lib.i18n import install_qml_translation, tr, ui_language
 from lib import recording_sessions, twitch_user_service as channels, windows_startup
 from lib.chat_position_gui import (
@@ -39,6 +43,7 @@ from lib.recording_quality import DEFAULT_RECORDING_QUALITY, RECORDING_QUALITIES
 from lib.recording_session_cleanup import execute_session_cleanup, plan_session_cleanup
 from lib.release_notes import parse_release_notes
 from lib.session_recovery_gui import present_session
+from lib.tool_setup import ensure_tools
 from lib.windows_gui_instance import WindowsGuiInstance
 from lib.windows_tray import WindowsTray, set_windows_app_identity
 from stream_chat_recorder_gui import _write_settings_json, get_changelog_path, load_changelog_text, load_gui_settings, save_gui_settings
@@ -235,6 +240,8 @@ class Launcher(QObject):
     hideWindow = Signal()
     allowClose = Signal()
     confirmExitRequested = Signal(str)
+    toolSetupChanged = Signal()
+    toolSetupRequested = Signal()
 
     version = Property(str, attrgetter("_version"), constant=True)
     channels = Property(QObject, attrgetter("model"), constant=True)
@@ -256,6 +263,7 @@ class Launcher(QObject):
     logTitle = Property(str, attrgetter("_log_title"), notify=logChanged)
     releaseNotes = Property("QVariantList", attrgetter("_release_notes"), constant=True)
     notice = Property(str, attrgetter("_notice"), notify=noticeChanged)
+    toolSetup = Property("QVariantMap", attrgetter("_tool_setup"), notify=toolSetupChanged)
     windowWidth = Property(int, attrgetter("_window_width"), constant=True)
     windowHeight = Property(int, attrgetter("_window_height"), constant=True)
     minimumWindowWidth = Property(int, lambda self: MIN_WINDOW_WIDTH, constant=True)
@@ -279,6 +287,16 @@ class Launcher(QObject):
         self._tray_exit_on_failure = False
         self._closing = False
         loaded_settings = load_gui_settings()
+        self._tool_setup = {
+            "state": "checking" if automatic_tools_enabled() else "unavailable",
+            "tools": [], "current": "", "phase": "", "received": 0, "total": 0,
+            "error": "", "cancelling": False,
+        }
+        self._tools_ready = set()
+        self._tool_scan_pending = False
+        self._tool_startup_checked = False
+        self._tool_prompt_dismissed = bool(loaded_settings.get("tool_setup_prompt_dismissed"))
+        self._tool_setup_stop = threading.Event()
         self._settings = {key: bool(loaded_settings.get(key)) for key in PREFERENCE_KEYS}
         quality = loaded_settings.get("recording_quality")
         self._settings["recording_quality"] = quality if quality in RECORDING_QUALITIES else DEFAULT_RECORDING_QUALITY
@@ -595,6 +613,130 @@ class Launcher(QObject):
             self._refresh_again = False
             self.refresh()
 
+    def _update_tool_setup(self, *, busy_tools=(), **changes):
+        self._tool_setup = {
+            **self._tool_setup,
+            **changes,
+            "tools": [
+                {"name": name, "state": "ready" if name in self._tools_ready else
+                 "working" if name in busy_tools else "missing"}
+                for name in ALL_MANAGED_TOOLS
+            ],
+        }
+        self.toolSetupChanged.emit()
+
+    @staticmethod
+    def _detect_tools():
+        ready = set()
+        for name in ALL_MANAGED_TOOLS:
+            try:
+                if find_external_tool(name):
+                    ready.add(name)
+            except (OSError, RuntimeError):
+                pass
+        return ready
+
+    def _scan_tool_setup(self, *, offer=False):
+        if self._closing or self._tool_scan_pending or self._tool_setup["state"] in {"unavailable", "working"}:
+            return
+        self._tool_scan_pending = True
+        self._update_tool_setup(state="checking", current="", phase="", received=0, total=0, error="")
+
+        def run():
+            self._post(self._finish_tool_scan, self._detect_tools(), offer)
+
+        self._pool.submit(run)
+
+    def _finish_tool_scan(self, ready, offer):
+        self._tool_scan_pending = False
+        if self._closing:
+            return
+        self._tools_ready = ready
+        missing = len(ready) < len(ALL_MANAGED_TOOLS)
+        self._update_tool_setup(state="missing" if missing else "ready")
+        if offer and missing and not self._tool_prompt_dismissed:
+            self.toolSetupRequested.emit()
+
+    @Slot()
+    def checkToolSetup(self):
+        if self._tool_startup_checked:
+            return
+        self._tool_startup_checked = True
+        self._scan_tool_setup(offer=True)
+
+    @Slot()
+    def openToolSetup(self):
+        if self._closing or self._tool_setup["state"] == "unavailable":
+            return
+        self._scan_tool_setup()
+        self.toolSetupRequested.emit()
+
+    @Slot()
+    def dismissToolSetup(self):
+        if self._tool_setup["state"] not in {"missing", "error", "cancelled"} or self._tool_prompt_dismissed:
+            return
+        self._tool_prompt_dismissed = True
+        try:
+            save_gui_settings({"tool_setup_prompt_dismissed": True})
+        except (OSError, ValueError) as error:
+            self._notify(tr('Не удалось сохранить настройки. {0}').format(error))
+
+    @Slot()
+    def beginToolSetup(self):
+        if self._closing or self._tool_setup["state"] not in {"missing", "error", "cancelled"}:
+            return
+        remaining = tuple(name for name in ALL_MANAGED_TOOLS if name not in self._tools_ready)
+        if not remaining:
+            return
+
+        self._tool_setup_stop.clear()
+        self._update_tool_setup(state="working", current=remaining[0], phase="waiting",
+                                received=0, total=0, error="", cancelling=False)
+
+        def run():
+            state, error = "ready", ""
+            try:
+                ensure_tools(remaining, should_stop=self._tool_setup_stop.is_set,
+                             progress=lambda event: self._post(self._apply_tool_progress, event))
+            except InterruptedError:
+                state = "cancelled"
+            except (OSError, RuntimeError) as problem:
+                state, error = "error", str(problem)
+            self._post(self._finish_tool_setup, self._detect_tools(), state, error)
+
+        self._pool.submit(run)
+
+    def _apply_tool_progress(self, event):
+        if self._tool_setup["state"] != "working":
+            return
+        current = next((name for name in ALL_MANAGED_TOOLS if name.lower() == event.tool.lower()), event.tool)
+        package_tools = ("ffmpeg", "ffprobe") if current == "ffmpeg" else (current,)
+        if event.phase == "ready":
+            self._tools_ready.update(package_tools)
+        self._update_tool_setup(busy_tools=package_tools, current=current, phase=event.phase,
+                                received=event.completed, total=event.total)
+
+    def _finish_tool_setup(self, ready, state, error):
+        self._tools_ready = ready
+        if state == "ready" and len(ready) < len(ALL_MANAGED_TOOLS):
+            state, error = "error", tr("Не удалось проверить установленные инструменты. Повторите попытку.")
+        if len(ready) == len(ALL_MANAGED_TOOLS):
+            state, error = "ready", ""
+        self._update_tool_setup(state=state, current="", phase="", received=0, total=0,
+                                error=error, cancelling=False)
+
+    @Slot()
+    def cancelToolSetup(self):
+        if self._tool_setup["state"] == "working":
+            self._tool_setup_stop.set()
+            self._update_tool_setup(cancelling=True)
+
+    def _tools_available_for(self, names):
+        if self._tool_setup["state"] == "unavailable" or self._tools_ready.issuperset(names):
+            return True
+        self.openToolSetup()
+        return False
+
     def _launcher_command(self, windowed=False):
         if getattr(sys, "frozen", False):
             return [sys.executable]
@@ -614,6 +756,12 @@ class Launcher(QObject):
     def startRecording(self, login, wait):
         if self._closing or login not in self._history or login in self._record_jobs:
             return
+        self._chat_positions = load_all_chat_positions()
+        streamer_chat_enabled = streamer_chat_preference(self._chat_positions, login)
+        chat_enabled = bool(self._settings["record_chat"]) and streamer_chat_enabled
+        required = ALL_MANAGED_TOOLS if chat_enabled else RECORDING_TOOLS
+        if not self._tools_available_for(required):
+            return
         folder = self._folder(login)
         state = RecordingState(uuid.uuid4().hex, Path(folder), "waiting" if wait else "checking")
         state.log.append(tr('Запуск ожидания эфира {0}').format(login) if wait else tr('Запуск записи {0}').format(login))
@@ -627,10 +775,8 @@ class Launcher(QObject):
         direct = self._settings["direct_recording"]
         if direct:
             command.append("--record-direct")
-        self._chat_positions = load_all_chat_positions()
-        streamer_chat_enabled = streamer_chat_preference(self._chat_positions, login)
-        chat_enabled = bool(self._settings["record_chat"]) and streamer_chat_enabled
         environment = os.environ.copy()
+        environment[TOOL_DOWNLOADS_ENV] = "0"
         environment.update(STREAMCHATRECORDER_NO_WINDOW="1", PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8",
                            STREAMCHATRECORDER_RECORD_CHAT="1" if chat_enabled else "0",
                            STREAMCHATRECORDER_DOWNLOAD_DIR=folder)
@@ -700,6 +846,8 @@ class Launcher(QObject):
             return
         self._record_jobs.pop(login)
         state.finish(returncode)
+        if state.reason == "tool_setup":
+            self._scan_tool_setup()
         if state.has_media:
             self._mark_recorded(login)
         elif state.ended_offline:
@@ -885,17 +1033,22 @@ class Launcher(QObject):
         if not row or not row["can_retry"]:
             self._notify(tr("Эта сессия пока недоступна для повторной обработки."))
             return
+        if not self._tools_available_for(CHAT_RENDERING_TOOLS):
+            return
         result = []
         def collect(lines):
             result.extend(ANSI.sub("", line).strip()[-350:] for line in lines[-3:])
             del result[:-3]
         def finish(code):
             self._recovery_jobs.pop(session_id, None)
+            if code:
+                self._scan_tool_setup()
             self._notify(tr('Ошибка повторной обработки. {0}').format(result[-1] if result else '') if code
                          else tr("Повторная обработка завершена."))
             self.refreshSessions()
         try:
             env = dict(os.environ, STREAMCHATRECORDER_NO_WINDOW="1", PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+            env[TOOL_DOWNLOADS_ENV] = "0"
             self._spawn(self._cli_command() + ["--process-session-id", session_id], env, collect, finish)
         except (OSError, RuntimeError) as error:
             self._notify(tr('Не удалось запустить обработку. {0}').format(error))
@@ -1153,7 +1306,8 @@ class Launcher(QObject):
 
     @Slot()
     def requestTray(self):
-        if self._closing or self._tray_pending or not self._settings["hide_to_tray"]:
+        if (self._closing or self._tray_pending or not self._settings["hide_to_tray"]
+                or self._tool_setup["state"] == "working"):
             return
         self._start_tray()
 
@@ -1168,7 +1322,8 @@ class Launcher(QObject):
         if self._closing:
             return
         if available:
-            self.hideWindow.emit()
+            if self._tool_setup["state"] != "working":
+                self.hideWindow.emit()
         elif self._tray_exit_on_failure:
             self._ask_exit()
         else:
@@ -1183,6 +1338,9 @@ class Launcher(QObject):
 
     @Slot()
     def requestClose(self):
+        if self._tool_setup["state"] == "working":
+            self.cancelToolSetup()
+            return
         if self._settings["hide_to_tray"] and not self._closing:
             self._tray_exit_on_failure = True
             self.requestTray()
@@ -1206,13 +1364,15 @@ class Launcher(QObject):
         for login in tuple(self._record_jobs):
             self.stopRecording(login)
         self._closing = True
+        self.cancelToolSetup()
         self._clear_session_cleanup_preview()
         if self._record_jobs or self._recovery_jobs or self._session_cleanup_busy:
             self._notify(tr("Stream & Chat Recorder закроется после завершения активных задач."))
         self._check_exit()
 
     def _check_exit(self):
-        if self._closing and not (self._record_jobs or self._recovery_jobs or self._session_cleanup_busy):
+        if (self._closing and self._tool_setup["state"] != "working"
+                and not (self._record_jobs or self._recovery_jobs or self._session_cleanup_busy)):
             self._event_timer.stop()
             self._tray_pool.submit(self._tray.stop)
             self._pool.shutdown(wait=False, cancel_futures=True)

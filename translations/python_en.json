@@ -224,5 +224,7 @@
   "NVIDIA NVENC (GPU Ускорение)": "NVIDIA NVENC (GPU acceleration)",
   "\u001b[94m  [2/2] Compositing chat onto video ({0} mode at X:{1}, Y:{2} | {3} | Приоритет: {4})...\u001b[0m": "\u001b[94m  [2/2] Compositing chat onto video ({0} mode at X:{1}, Y:{2} | {3} | Priority: {4})...\u001b[0m",
   "Подготовка": "Setting up",
-  "Загружаем инструменты записи · только при первой необходимости": "Downloading recording tools · only when first needed"
+  "Загружаем инструменты записи · только при первой необходимости": "Downloading recording tools · only when first needed",
+  "Не удалось проверить установленные инструменты. Повторите попытку.": "The installed tools could not be verified. Try again.",
+  "Не хватает инструментов записи. Откройте «Инструменты для записи» в настройках.": "Recording tools are missing. Open Recording tools in Settings."
 }
