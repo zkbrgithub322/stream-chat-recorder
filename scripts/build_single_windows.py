@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path, PurePosixPath
 import platform
+import re
 import runpy
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ import pefile
 from build_windows import APP_NAME, PACKAGE_DOCS, ROOT, sha256
 
 WRAPPER = ROOT / "packaging" / "single" / "Launcher.cs"
+MANIFEST = ROOT / "packaging" / "single" / "StreamChatRecorder.manifest"
 APP_TITLE = "Stream & Chat Recorder"
 EXE_NAME = f"{APP_NAME}.exe"
 IGNORED_PATHS = frozenset({".git", ".env", ".payload-sha256", "cache", "config", "handoffs", "logs", "sessions", "userdata"})
@@ -72,6 +74,20 @@ internal static class BuildInfo
     path.write_text(content, encoding="utf-8", newline="\n")
 
 
+def write_manifest(path, windows_version):
+    dotted = ".".join(map(str, windows_version))
+    template = MANIFEST.read_text(encoding="utf-8")
+    updated, replacements = re.subn(
+        r'(<assemblyIdentity\b[^>]*\bversion=")[^"]+(")',
+        rf"\g<1>{dotted}\g<2>",
+        template,
+        count=1,
+    )
+    if replacements != 1:
+        raise ValueError("Expected <assemblyIdentity version=...> in single launcher manifest")
+    path.write_text(updated, encoding="utf-8", newline="\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", type=Path, required=True, help="ZIP produced by build_windows.py.")
@@ -100,12 +116,14 @@ def main():
         validate_payload(local_zip, version, windows_version)
         payload_sha = sha256(local_zip)
         write_metadata(staging / "BuildInfo.cs", version, windows_version, payload_sha)
+        write_manifest(staging / "app.manifest", windows_version)
         shutil.copyfile(WRAPPER, staging / "Launcher.cs")
         shutil.copyfile(ROOT / "assets" / "icon.ico", staging / "icon.ico")
         references = ("System.IO.Compression.dll", "System.Windows.Forms.dll")
         subprocess.run(
             [str(compiler), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/codepage:65001",
-             f"/out:{EXE_NAME}", "/win32icon:icon.ico", "/resource:payload.zip,RecorderPayload.zip,private",
+             f"/out:{EXE_NAME}", "/win32icon:icon.ico", "/win32manifest:app.manifest",
+             "/resource:payload.zip,RecorderPayload.zip,private",
              *(f"/reference:{framework / name}" for name in references), "BuildInfo.cs", "Launcher.cs"],
             cwd=staging, check=True,
         )

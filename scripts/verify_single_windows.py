@@ -9,6 +9,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
+import xml.etree.ElementTree as ET
 
 import pefile
 import psutil
@@ -87,6 +88,40 @@ def verify_window_bootstrap(wrapper, installed, profile, env):
         qml.write_text(original, encoding="utf-8")
 
 
+def verify_embedded_manifest(exe: pefile.PE):
+    resources = getattr(exe, "DIRECTORY_ENTRY_RESOURCE", None)
+    require(resources is not None, "Missing Windows resource directory in the single EXE")
+    rt_manifest = pefile.RESOURCE_TYPE["RT_MANIFEST"]
+    manifest_entries = []
+    for type_entry in resources.entries:
+        if type_entry.id != rt_manifest or not hasattr(type_entry, "directory"):
+            continue
+        for name_entry in type_entry.directory.entries:
+            if not hasattr(name_entry, "directory"):
+                continue
+            for lang_entry in name_entry.directory.entries:
+                if hasattr(lang_entry, "data"):
+                    manifest_entries.append(lang_entry.data.struct)
+    require(len(manifest_entries) == 1,
+            f"Expected exactly one embedded RT_MANIFEST resource, found {len(manifest_entries)}")
+    entry = manifest_entries[0]
+    text = exe.get_data(entry.OffsetToData, entry.Size).decode("utf-8-sig")
+    require("requireAdministrator" not in text and "highestAvailable" not in text,
+            "Single EXE manifest must not request elevation")
+    root = ET.fromstring(text)
+    exec_level = next(
+        (el for el in root.iter()
+         if el.tag == "requestedExecutionLevel" or el.tag.endswith("}requestedExecutionLevel")),
+        None,
+    )
+    require(exec_level is not None, "Missing requestedExecutionLevel in embedded manifest")
+    level = exec_level.attrib.get("level")
+    ui_access = exec_level.attrib.get("uiAccess")
+    require(level == "asInvoker" and ui_access == "false",
+            f"Unexpected embedded manifest execution level: level={level!r}, uiAccess={ui_access!r}")
+    print("Embedded Win32 manifest verified: level=asInvoker, uiAccess=false.", flush=True)
+
+
 def verify_wrapper(wrapper):
     version = runpy.run_path(str(ROOT / "lib" / "app_version.py"))
     with pefile.PE(wrapper) as exe:
@@ -94,6 +129,7 @@ def verify_wrapper(wrapper):
         windows_version = (*divmod(fixed.FileVersionMS, 2**16), *divmod(fixed.FileVersionLS, 2**16))
         require(exe.FILE_HEADER.Machine == 0x8664 and windows_version == version["WINDOWS_VERSION"],
                 "Unexpected single-EXE architecture or version")
+        verify_embedded_manifest(exe)
 
     with TemporaryDirectory(prefix="scr-onefile-qa-") as work:
         scratch = Path(work)

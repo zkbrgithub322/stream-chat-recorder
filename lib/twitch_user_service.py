@@ -6,6 +6,8 @@ import sys
 import threading
 import tempfile
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
@@ -13,6 +15,8 @@ from lib.app_paths import data_dir
 
 GQL_URL = "https://gql.twitch.tv/gql"
 CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
+_MAX_AVATAR_BYTES = 5 * 1024 * 1024
+_MAX_AVATAR_REDIRECTS = 3
 _history_lock = threading.RLock()
 
 
@@ -303,6 +307,75 @@ def create_placeholder_avatar(name: str, size: tuple[int, int] = (54, 54), is_li
     return img.resize(size, Image.Resampling.LANCZOS)
 
 
+def _is_https_url(url: str) -> bool:
+    if not isinstance(url, str) or not url:
+        return False
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        return False
+    parsed = urllib.parse.urlsplit(url)
+    return parsed.scheme.lower() == "https" and bool(parsed.hostname)
+
+
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        if not _is_https_url(resolved):
+            raise urllib.error.URLError("Unsafe avatar redirect target")
+        redirects = getattr(req, "_avatar_redirect_count", 0) + 1
+        if redirects > _MAX_AVATAR_REDIRECTS:
+            raise urllib.error.URLError("Too many avatar redirects")
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if new_req is not None:
+            new_req._avatar_redirect_count = redirects
+        return new_req
+
+
+def _download_avatar_bytes(avatar_url: str, *, timeout: float = 5.0) -> bytes:
+    if not _is_https_url(avatar_url):
+        raise ValueError("Only https:// avatar URLs are allowed")
+    opener = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
+    req = urllib.request.Request(avatar_url, headers={"User-Agent": "Mozilla/5.0"})
+    with opener.open(req, timeout=timeout) as resp:
+        if not _is_https_url(resp.geturl()):
+            raise ValueError("Unsafe final avatar URL")
+        content_length = resp.headers.get("Content-Length") if getattr(resp, "headers", None) else None
+        if content_length is not None:
+            declared = int(content_length)
+            if declared < 0 or declared > _MAX_AVATAR_BYTES:
+                raise ValueError("Avatar exceeds size limit")
+        buf = bytearray()
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) > _MAX_AVATAR_BYTES:
+                raise ValueError("Avatar exceeds size limit")
+        return bytes(buf)
+
+
+def _save_avatar_atomic(image: Image.Image, cache_path: str) -> None:
+    cache_dir = os.path.dirname(cache_path)
+    os.makedirs(cache_dir, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=cache_dir, prefix=".avatar_", suffix=".tmp", delete=False
+        ) as tmp:
+            tmp_path = tmp.name
+            image.save(tmp, format="PNG")
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_path, cache_path)
+        tmp_path = None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
 def load_avatar_image(login: str, avatar_url: str = None, is_live: bool = False, size: tuple[int, int] = (54, 54)) -> Image.Image:
     """Loads avatar from cache or downloads from URL, with live ring if live."""
     cache_path = get_cached_avatar_path(login)
@@ -310,20 +383,18 @@ def load_avatar_image(login: str, avatar_url: str = None, is_live: bool = False,
 
     if os.path.isfile(cache_path):
         try:
-            cached_raw = Image.open(cache_path)
-            return create_circular_avatar(cached_raw, size=size, border_color=border_color)
+            with Image.open(cache_path) as cached_raw:
+                return create_circular_avatar(cached_raw, size=size, border_color=border_color)
         except Exception:
             pass
 
     if avatar_url:
         try:
-            req = urllib.request.Request(avatar_url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                raw_bytes = resp.read()
-                raw_img = Image.open(io.BytesIO(raw_bytes))
-                raw_img.save(cache_path)
+            raw_bytes = _download_avatar_bytes(avatar_url, timeout=5.0)
+            with Image.open(io.BytesIO(raw_bytes)) as raw_img:
+                _save_avatar_atomic(raw_img, cache_path)
                 return create_circular_avatar(raw_img, size=size, border_color=border_color)
-        except Exception as e:
+        except Exception:
             pass
 
     return create_placeholder_avatar(login, size=size, is_live=is_live)
