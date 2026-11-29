@@ -1,10 +1,11 @@
 """Regression tests for avatar download hardening and the single-EXE Win32 manifest."""
 
+from http.client import HTTPResponse
 import io
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch, sentinel
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -74,6 +75,36 @@ class SecurityHardeningTests(unittest.TestCase):
             self.assertIsNotNone(current_req)
         with self.assertRaises(urllib.error.URLError):
             handler.redirect_request(current_req, None, 302, "Found", {}, "https://cdn.example.com/over.png")
+
+    def test_redirect_handler_closes_response_without_reading_body(self):
+        class HeaderOnlyStream(io.BytesIO):
+            def read(self, size=-1):
+                raise AssertionError("The redirect body must not be read")
+
+        for status in (301, 302, 303, 307, 308):
+            with self.subTest(status=status):
+                stream = HeaderOnlyStream(
+                    f"HTTP/1.1 {status} Redirect\r\nLocation: /avatar.png\r\nContent-Length: 1\r\n\r\n".encode("ascii")
+                )
+                connection = Mock()
+                connection.makefile.return_value = stream
+                request = urllib.request.Request("https://cdn.example.com/start.png")
+                request.timeout = 5.0
+                opener = Mock()
+                opener.open.return_value = sentinel.avatar_response
+                handler = twitch_user_service._HttpsOnlyRedirectHandler()
+                handler.add_parent(opener)
+
+                with HTTPResponse(connection) as response:
+                    response.begin()
+                    result = getattr(handler, f"http_error_{status}")(
+                        request, response, status, response.reason, response.headers
+                    )
+                    self.assertTrue(stream.closed)
+
+                self.assertIs(result, sentinel.avatar_response)
+                redirected = opener.open.call_args.args[0]
+                self.assertEqual(redirected.full_url, "https://cdn.example.com/avatar.png")
 
     def test_download_avatar_enforces_size_limit_from_header_and_stream(self):
         too_big = str(twitch_user_service._MAX_AVATAR_BYTES + 1)

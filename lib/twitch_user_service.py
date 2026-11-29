@@ -317,6 +317,13 @@ def _is_https_url(url: str) -> bool:
 
 
 class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def http_error_302(self, req, fp, code, msg, headers):
+        # CPython's default handler drains the redirect body before following it.
+        fp.close()
+        return super().http_error_302(req, fp, code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         resolved = urllib.parse.urljoin(req.full_url, newurl)
         if not _is_https_url(resolved):
