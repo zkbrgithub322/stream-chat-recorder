@@ -997,17 +997,63 @@ def get_twitch_downloader_cli_path():
     return find_external_tool("TwitchDownloaderCLI")
 
 
-def is_nvenc_available(ffmpeg_bin="ffmpeg"):
-    """Check if NVIDIA NVENC hardware encoder is available in FFmpeg."""
+_CPU_VCODEC_ARGS = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-g", "60"]
+_CPU_ENC_LABEL = "x264 (CPU)"
+
+
+def _probe_video_encoder(encoder_name, ffmpeg_bin="ffmpeg", extra_args=None):
+    """Probe whether FFmpeg can open and encode a tiny synthetic frame with encoder_name."""
     try:
         cflags = 0x08000000 if sys.platform == "win32" else 0
+        cmd = [
+            ffmpeg_bin, "-y", "-hide_banner", "-f", "lavfi", "-i", "nullsrc=s=256x256:d=0.04",
+            "-c:v", encoder_name, *(extra_args or ()), "-f", "null", "-",
+        ]
         p = subprocess.run(
-            [ffmpeg_bin, "-y", "-hide_banner", "-f", "lavfi", "-i", "nullsrc=s=256x256:d=0.04", "-c:v", "h264_nvenc", "-f", "null", "-"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, creationflags=cflags
+            cmd,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, creationflags=cflags
         )
         return p.returncode == 0
     except Exception:
         return False
+
+
+def is_nvenc_available(ffmpeg_bin="ffmpeg"):
+    """Check if NVIDIA NVENC hardware encoder is available in FFmpeg."""
+    return _probe_video_encoder("h264_nvenc", ffmpeg_bin=ffmpeg_bin)
+
+
+def is_amf_available(ffmpeg_bin="ffmpeg"):
+    """Check if AMD AMF hardware encoder is available in FFmpeg."""
+    return _probe_video_encoder("h264_amf", ffmpeg_bin=ffmpeg_bin)
+
+
+def is_qsv_available(ffmpeg_bin="ffmpeg"):
+    """Check if Intel Quick Sync hardware encoder is available in FFmpeg."""
+    return _probe_video_encoder("h264_qsv", ffmpeg_bin=ffmpeg_bin, extra_args=["-pix_fmt", "nv12"])
+
+
+def select_video_encoder(ffmpeg_bin="ffmpeg"):
+    """Pick the best available H.264 encoder: NVENC -> AMF -> QSV -> x264 CPU."""
+    if is_nvenc_available(ffmpeg_bin):
+        return (
+            ["-c:v", "h264_nvenc", "-preset", "p3", "-cq", "19", "-pix_fmt", "yuv420p", "-g", "60"],
+            tr("NVIDIA NVENC (GPU Ускорение)"),
+            True,
+        )
+    if is_amf_available(ffmpeg_bin):
+        return (
+            ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p", "20", "-pix_fmt", "yuv420p", "-g", "60"],
+            tr("AMD AMF (GPU Ускорение)"),
+            True,
+        )
+    if is_qsv_available(ffmpeg_bin):
+        return (
+            ["-c:v", "h264_qsv", "-preset", "fast", "-global_quality", "20", "-pix_fmt", "nv12", "-g", "60"],
+            tr("Intel Quick Sync (GPU Ускорение)"),
+            True,
+        )
+    return list(_CPU_VCODEC_ARGS), _CPU_ENC_LABEL, False
 
 
 def get_priority_creationflag(priority="Normal"):
@@ -1189,175 +1235,183 @@ def sanitize_mpegts_timestamps(file_path: str):
     return file_path
 
 
-def composite_chat_onto_video(video_path, chat_video_path, output_path, layout="overlay", mask_path=None, ffmpeg_bin="ffmpeg", overlay_x=None, overlay_y=None, opacity=None, chat_width=None, chat_height=None, total_duration=None, priority="Normal", target_width=None, target_height=None):
-    """Merge chat video onto recorded stream video using ffmpeg with real-time percentage progress.
-    layout:
-      - 'overlay': overlays chat on video at (overlay_x, overlay_y) or top-right.
-      - 'side': stacks video and chat side-by-side using hstack.
-    """
-    source_path = video_path
-
-    has_nvenc = is_nvenc_available(ffmpeg_bin)
-    if has_nvenc:
-        vcodec_args = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "19", "-g", "60"]
-        enc_label = tr("NVIDIA NVENC (GPU Ускорение)")
-    else:
-        vcodec_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-g", "60"]
-        enc_label = "x264 (CPU)"
-
-    # Audio encoding args: re-encode to clean AAC and resample discontinuities
-    # so corrupt live stream ADTS headers never crash the muxer.
-    acodec_args = ["-c:a", "aac", "-b:a", "192k", "-af", "aresample=async=1"]
-
-    # Determine base video dimensions to normalize input (prevents mid-stream Twitch ad/resolution glitch crashes)
+def build_composite_filter(
+    layout="overlay",
+    *,
+    target_width=None,
+    target_height=None,
+    overlay_x=None,
+    overlay_y=None,
+    opacity=None,
+    chat_width=None,
+    chat_height=None,
+    has_mask=False,
+):
+    """Build FFmpeg filter_complex keeping the full-frame stream in yuv420p."""
     tw = int(target_width) if (target_width and target_width > 0) else 1920
     th = int(target_height) if (target_height and target_height > 0) else 1080
-    norm_filter = f"[0:v]scale={tw}:{th}[v_norm];"
+    norm_filter = f"[0:v]scale={tw}:{th},format=yuv420p[v_norm];"
 
     if layout == "overlay":
         cw = str(chat_width) if (chat_width and chat_width > 0) else "380"
         ch = str(chat_height) if (chat_height and chat_height > 0) else "720"
         x_expr = str(overlay_x) if overlay_x is not None else f"W-{cw}-20"
         y_expr = str(overlay_y) if overlay_y is not None else "20"
-
-        # Check if we should draw a semi-transparent dark backing plate behind chat
         has_backing = (opacity is not None and opacity > 0)
+        chat_prep = "[1:v][2:v]alphamerge[chat];" if has_mask else ""
+        chat_node = "[chat]" if has_mask else "[1:v]"
 
         if has_backing:
             alpha = round(max(0.01, min(1.0, float(opacity) / 100.0)), 2)
-            # True neutral-density shading:
-            # We scale both brightness (Y) and chrominance deviations from neutral 128 (U-128, V-128)
-            # by the exact same dim_factor. This preserves 100% of the original hue, skin tones, and
-            # natural saturation without shifting colors to orange/yellow (from unscaled chroma)
-            # or turning ashen gray.
+            # True neutral-density shading: scale Y and (U-128, V-128) equally to keep hue intact.
             dim_factor = round(max(0.15, 1.0 - (alpha * 0.75)), 3)
             crop_x = f"in_w-{cw}-20" if overlay_x is None else str(overlay_x)
             crop_y = "20" if overlay_y is None else str(overlay_y)
-            bg_filter = (
+            return (
                 f"{norm_filter}"
                 f"[v_norm]split=2[base_orig][to_dim];"
                 f"[to_dim]crop=w='min(in_w-x,{cw})':h='min(in_h-y,{ch})':x='{crop_x}':y='{crop_y}',"
                 f"lutyuv=y=val*{dim_factor}:u=(val-128)*{dim_factor}+128:v=(val-128)*{dim_factor}+128[dimmed];"
-                f"[base_orig][dimmed]overlay={x_expr}:{y_expr}[bg];"
+                f"{chat_prep}"
+                f"[dimmed]{chat_node}overlay=0:0:eof_action=repeat:format=yuv420[chat_box];"
+                f"[base_orig][chat_box]overlay={x_expr}:{y_expr}:eof_action=repeat:format=yuv420[out]"
             )
-            base_node = "[bg]"
-        else:
-            bg_filter = norm_filter
-            base_node = "[v_norm]"
+        return (
+            f"{norm_filter}"
+            f"{chat_prep}"
+            f"[v_norm]{chat_node}overlay={x_expr}:{y_expr}:eof_action=repeat:format=yuv420[out]"
+        )
 
-        if mask_path and os.path.isfile(mask_path):
-            filter_str = f"{bg_filter}[1:v][2:v]alphamerge[chat];{base_node}[chat]overlay={x_expr}:{y_expr}:eof_action=repeat[out]"
-            cmd = [
-                ffmpeg_bin, "-y", "-hide_banner",
-                "-err_detect", "ignore_err",
-                "-i", source_path,
-                "-i", chat_video_path,
-                "-i", mask_path,
-                "-filter_complex", filter_str,
-                "-map", "[out]",
-                "-map", "0:a?",
-                *vcodec_args,
-                *acodec_args,
-                "-progress", "pipe:1", "-nostats",
-                output_path
-            ]
-        else:
-            filter_str = f"{bg_filter}{base_node}[1:v]overlay={x_expr}:{y_expr}:eof_action=repeat[out]"
-            cmd = [
-                ffmpeg_bin, "-y", "-hide_banner",
-                "-err_detect", "ignore_err",
-                "-i", source_path,
-                "-i", chat_video_path,
-                "-filter_complex", filter_str,
-                "-map", "[out]",
-                "-map", "0:a?",
-                *vcodec_args,
-                *acodec_args,
-                "-progress", "pipe:1", "-nostats",
-                output_path
-            ]
-    elif layout == "side":
-        filter_str = f"{norm_filter}[v_norm][1:v]hstack=inputs=2[out]"
+    if layout == "side":
+        return f"{norm_filter}[v_norm][1:v]hstack=inputs=2,format=yuv420p[out]"
+
+    raise ValueError(f"Unknown layout: {layout}")
+
+
+def composite_chat_onto_video(video_path, chat_video_path, output_path, layout="overlay", mask_path=None, ffmpeg_bin="ffmpeg", overlay_x=None, overlay_y=None, opacity=None, chat_width=None, chat_height=None, total_duration=None, priority="Normal", target_width=None, target_height=None):
+    """Merge chat video onto recorded stream video using ffmpeg with real-time percentage progress.
+    layout:
+      - 'overlay': overlays chat on video at (overlay_x, overlay_y) or top-right.
+      - 'side': stacks video and chat side-by-side using hstack.
+    """
+    vcodec_args, enc_label, is_hardware = select_video_encoder(ffmpeg_bin)
+
+    # Audio encoding args: re-encode to clean AAC and resample discontinuities
+    # so corrupt live stream ADTS headers never crash the muxer.
+    acodec_args = ["-c:a", "aac", "-b:a", "192k", "-af", "aresample=async=1"]
+
+    has_mask = bool(layout == "overlay" and mask_path and os.path.isfile(mask_path))
+    filter_str = build_composite_filter(
+        layout,
+        target_width=target_width,
+        target_height=target_height,
+        overlay_x=overlay_x,
+        overlay_y=overlay_y,
+        opacity=opacity,
+        chat_width=chat_width,
+        chat_height=chat_height,
+        has_mask=has_mask,
+    )
+
+    cflags = get_priority_creationflag(priority)
+    dur_target = float(total_duration) if (total_duration and total_duration > 0) else 0.0
+    dur_str = f"{int(dur_target // 60):02d}:{int(dur_target % 60):02d}" if dur_target > 0 else "??"
+    bar_len = 20
+
+    def _run_pass(pass_source_path, pass_vcodec_args, pass_enc_label):
         cmd = [
             ffmpeg_bin, "-y", "-hide_banner",
             "-err_detect", "ignore_err",
-            "-i", source_path,
+            "-i", pass_source_path,
             "-i", chat_video_path,
+        ]
+        if has_mask:
+            cmd.extend(["-i", mask_path])
+        cmd.extend([
             "-filter_complex", filter_str,
             "-map", "[out]",
             "-map", "0:a?",
-            *vcodec_args,
+            *pass_vcodec_args,
             *acodec_args,
             "-progress", "pipe:1", "-nostats",
-            output_path
-        ]
-    else:
-        raise ValueError(f"Unknown layout: {layout}")
+            output_path,
+        ])
+        print(tr('\x1b[94m  [2/2] Compositing chat onto video ({0} mode at X:{1}, Y:{2} | {3} | Приоритет: {4})...\x1b[0m').format(layout, overlay_x, overlay_y, pass_enc_label, priority))
 
-    cflags = get_priority_creationflag(priority)
-    print(tr('\x1b[94m  [2/2] Compositing chat onto video ({0} mode at X:{1}, Y:{2} | {3} | Приоритет: {4})...\x1b[0m').format(layout, overlay_x, overlay_y, enc_label, priority))
+        with tempfile.NamedTemporaryFile(
+            mode="w+", encoding="utf-8", errors="replace",
+            prefix=f"ffmpeg_comp_{os.getpid()}_", suffix=".log", delete=False,
+        ) as err_f:
+            err_log_path = err_f.name
+            with subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=err_f,
+                text=True, encoding="utf-8", errors="replace", creationflags=cflags,
+            ) as p:
+                speed_val = "1.0x"
+                assert p.stdout is not None
+                for line in p.stdout:
+                    line = line.strip()
+                    if line.startswith("speed="):
+                        speed_val = line.split("=", 1)[1].strip()
+                    elif line.startswith("out_time_us="):
+                        try:
+                            us = int(line.split("=", 1)[1])
+                            sec = us / 1000000.0
+                            cur_str = f"{int(sec // 60):02d}:{int(sec % 60):02d}"
+                            if dur_target > 0:
+                                pct = min(99.9, (sec / dur_target) * 100.0)
+                                filled = max(0, min(bar_len, int(bar_len * pct / 100.0)))
+                                bar = "=" * filled + "-" * (bar_len - filled)
+                                sys.stdout.write(f"\r\033[94m  [2/2] Compositing: [{bar}] {pct:5.1f}% | {cur_str} / {dur_str} | {speed_val}\033[0m\n")
+                            else:
+                                sys.stdout.write(f"\r\033[94m  [2/2] Compositing: {cur_str} processed | {speed_val}\033[0m\n")
+                            sys.stdout.flush()
+                        except Exception:
+                            pass
+                p.stdout.close()
+                returncode = p.wait()
 
-    err_log_path = os.path.join(tempfile.gettempdir(), f"ffmpeg_comp_{os.getpid()}_{int(time.time())}.log")
-    err_f = open(err_log_path, "w", encoding="utf-8", errors="replace")
+        err_msg = ""
+        if returncode != 0:
+            try:
+                with open(err_log_path, "r", encoding="utf-8", errors="replace") as ef:
+                    err_lines = [l.strip() for l in ef.readlines() if l.strip()]
+                    err_msg = "\n".join(err_lines[-10:])
+            except Exception:
+                pass
+        try:
+            if os.path.isfile(err_log_path):
+                os.remove(err_log_path)
+        except OSError:
+            pass
+        return returncode, err_msg
+
+    # Sanitize MPEG-TS timestamps before FFmpeg composite (fixes PTS spikes
+    # caused by broadcast ad segments), keeping the recording unchanged.
+    source_path = sanitize_mpegts_timestamps(video_path) or video_path
     try:
-        # Sanitize MPEG-TS timestamps before FFmpeg composite (fixes PTS spikes
-        # caused by broadcast ad segments), keeping the recording unchanged.
-        source_path = sanitize_mpegts_timestamps(video_path) or video_path
-        cmd[cmd.index("-i") + 1] = source_path
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err_f, text=True, encoding="utf-8", errors="replace", creationflags=cflags)
-
-        dur_target = float(total_duration) if (total_duration and total_duration > 0) else 0.0
-        dur_str = f"{int(dur_target // 60):02d}:{int(dur_target % 60):02d}" if dur_target > 0 else "??"
-
-        speed_val = "1.0x"
-        bar_len = 20
-        for line in p.stdout:
-            line = line.strip()
-            if line.startswith("speed="):
-                speed_val = line.split("=", 1)[1].strip()
-            elif line.startswith("out_time_us="):
-                try:
-                    us = int(line.split("=", 1)[1])
-                    sec = us / 1000000.0
-                    cur_str = f"{int(sec // 60):02d}:{int(sec % 60):02d}"
-                    if dur_target > 0:
-                        pct = min(99.9, (sec / dur_target) * 100.0)
-                        filled = max(0, min(bar_len, int(bar_len * pct / 100.0)))
-                        bar = "=" * filled + "-" * (bar_len - filled)
-                        sys.stdout.write(f"\r\033[94m  [2/2] Compositing: [{bar}] {pct:5.1f}% | {cur_str} / {dur_str} | {speed_val}\033[0m\n")
-                    else:
-                        sys.stdout.write(f"\r\033[94m  [2/2] Compositing: {cur_str} processed | {speed_val}\033[0m\n")
-                    sys.stdout.flush()
-                except Exception:
-                    pass
-
-        p.wait()
-        p.stdout.close()
+        returncode, err_msg = _run_pass(source_path, vcodec_args, enc_label)
+        if returncode != 0 and is_hardware:
+            try:
+                if os.path.isfile(output_path):
+                    os.remove(output_path)
+            except OSError:
+                pass
+            logger.warning("Hardware encoder %s failed (code %s): %s", enc_label, returncode, err_msg)
+            print(tr("Аппаратный кодер ({0}) завершился с ошибкой (код {1}), переключаюсь на x264 (CPU)...").format(enc_label, returncode))
+            returncode, err_msg = _run_pass(source_path, list(_CPU_VCODEC_ARGS), _CPU_ENC_LABEL)
     finally:
-        err_f.close()
         if source_path != video_path:
             try:
                 os.remove(source_path)
             except OSError as exc:
                 logger.warning("Could not remove temporary timestamp copy %s: %s", source_path, exc)
 
-    if p.returncode != 0:
-        err_msg = ""
-        try:
-            with open(err_log_path, "r", encoding="utf-8", errors="replace") as ef:
-                err_lines = [l.strip() for l in ef.readlines() if l.strip()]
-                err_msg = "\n".join(err_lines[-10:])
-        except Exception:
-            pass
-        logger.error(f"FFmpeg composite failed (code {p.returncode}):\n{err_msg}")
-        print(f"\n\033[91m  [2/2] Compositing failed (code {p.returncode}):\n{err_msg}\033[0m")
+    if returncode != 0:
+        logger.error(f"FFmpeg composite failed (code {returncode}):\n{err_msg}")
+        print(f"\n\033[91m  [2/2] Compositing failed (code {returncode}):\n{err_msg}\033[0m")
         return False
-    else:
-        try:
-            if os.path.isfile(err_log_path):
-                os.remove(err_log_path)
-        except Exception:
-            pass
+
     sys.stdout.write(f"\r\033[92m  [2/2] Compositing complete: [{'=' * bar_len}] 100% | {dur_str} / {dur_str}\033[0m        \n")
     sys.stdout.flush()
     return True
