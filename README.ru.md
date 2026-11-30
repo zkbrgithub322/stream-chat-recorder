@@ -4,6 +4,8 @@
 
 Приложение для записи эфиров Twitch на Windows. Добавьте любимые каналы, начните запись сразу или дождитесь выхода в эфир. Вместе с видео можно сохранить чат и настроить, где он будет отображаться.
 
+![Главное окно Stream & Chat Recorder](docs/screenshots/main-ru.png)
+
 ## ⬇ Скачать
 
 | В разделе GitHub Releases | Что внутри |
@@ -30,6 +32,8 @@
 - **Маршрут подключения.** Программа умеет определять прокси или подключаться напрямую через Windows. Системный VPN или туннель может работать в обоих режимах.
 - **Работа в фоне.** В настройках можно включить сворачивание в системный трей и запуск при входе в Windows.
 
+![Редактор расположения чата](docs/screenshots/chat-editor-ru.png)
+
 ## Язык и хранение данных
 
 Если интерфейс Windows на русском, программа запустится на русском. В остальных случаях используется английский. Кнопка с номером версии открывает историю изменений на языке программы.
@@ -45,3 +49,13 @@
 ## Благодарности
 
 Проект вырос из расширения VodRecovery для записи эфиров. Спасибо Shishkebaboo и MacielG1 за проекты, с которых всё началось, а Codex и Gemini за работу над Stream & Chat Recorder. [VodRecovery](https://github.com/ArdianaLeek/VodRecovery) · [Форк MacielG1](https://github.com/MacielG1/VodRecovery)
+
+## Поддержать проект
+
+Если приложение оказалось полезным, можно поддержать автора и дальнейшее развитие проекта:
+
+- **DonatePay:** https://www.donatepay.ru/don/1546110
+- **DonationAlerts:** https://dalink.to/zkbrgithub322
+- **Bitcoin (BTC):** `bc1qak76e3002gefergddus7ldd44jl4nm50q8anp2`
+- **Ethereum (ETH / ERC-20):** `0xEb6B64ecA23f1dA3D66D513ADC13116cAb428Fa8`
+- **Tron (TRX / TRC-20):** `TCy6UC24iZYHvKtABffmDwsU5NWLg1ucys`

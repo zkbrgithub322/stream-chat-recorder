@@ -4,6 +4,8 @@
 
 Record live Twitch streams on Windows. Add the channels you follow, start recording a broadcast or let the app wait for it to go live, and optionally save the conversation alongside the video.
 
+![Stream & Chat Recorder main window](docs/screenshots/main-en.png)
+
 ## ⬇ Download
 
 | In GitHub Releases | What's inside |
@@ -30,6 +32,8 @@ The single EXE unpacks its Qt runtime in your Windows profile. Both Windows buil
 - **Choose a connection route.** Use proxy detection or connect directly through Windows. System-level VPNs and tunnels may apply in either mode.
 - **Keep the app in the background.** The settings include system tray behavior and launch at Windows sign-in.
 
+![Chat layout editor](docs/screenshots/chat-editor-en.png)
+
 ## Language and storage
 
 The app uses Russian when the Windows display language is Russian, and English otherwise. The version button opens the release history in the same language.
@@ -45,3 +49,13 @@ Project source is available under MIT. Qt and PySide6 use LGPL-3.0, and the pack
 ## Thanks
 
 This project grew out of a live recording extension for VodRecovery. Thanks to Shishkebaboo and MacielG1 for the projects it grew from, and to Codex and Gemini for their work on Stream & Chat Recorder. [VodRecovery](https://github.com/ArdianaLeek/VodRecovery) · [MacielG1's fork](https://github.com/MacielG1/VodRecovery)
+
+## Support
+
+If you find Stream & Chat Recorder useful, you can support the author and future updates:
+
+- **DonatePay:** https://www.donatepay.ru/don/1546110
+- **DonationAlerts:** https://dalink.to/zkbrgithub322
+- **Bitcoin (BTC):** `bc1qak76e3002gefergddus7ldd44jl4nm50q8anp2`
+- **Ethereum (ETH / ERC-20):** `0xEb6B64ecA23f1dA3D66D513ADC13116cAb428Fa8`
+- **Tron (TRX / TRC-20):** `TCy6UC24iZYHvKtABffmDwsU5NWLg1ucys`
