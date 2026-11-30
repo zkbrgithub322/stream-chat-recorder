@@ -149,6 +149,26 @@ class ChatTimelineTests(unittest.TestCase):
     def test_empty_interval_never_shifts_messages_into_video(self):
         self.assertEqual(self.convert([self.message("later", "2000000")], strict_duration=True), [])
 
+    def test_locally_estimated_video_uses_consistent_chat_clock_pairs(self):
+        server_start = 100000.0
+        for bias in (-43200.0, 43200.0):
+            with self.subTest(bias=bias):
+                start = server_start + bias
+                origin = {"wall_time": start, "monotonic_time": 100.0}
+                messages = [
+                    self.message(str(second), str(int((server_start + second) * 1000)),
+                                 local_monotonic=100.25 + second, session_id="ours")
+                    for second in (2, 4, 6, 8, 10, 12, 30)
+                ]
+                options = {"strict_duration": True, "session_id": "ours"}
+                self.assertEqual(self.convert(messages, start=start, **options), [])
+                comments = self.convert(messages, start=start, local_clock_origin=origin, **options)
+                self.assertEqual([c["_id"] for c in comments], ["2", "4", "6", "8", "10", "12"])
+                self.assertEqual([c["content_offset_seconds"] for c in comments],
+                                 [2.25, 4.25, 6.25, 8.25, 10.25, 12.25])
+                self.assertEqual(self.convert(messages[:4], start=start, local_clock_origin=origin, **options), [])
+                self.assertEqual(len(self.convert(messages, start=server_start, **options)), 6)
+
     def test_recorder_writes_clock_evidence_and_session_reference(self):
         with patch.dict(os.environ, {"STREAMCHATRECORDER_DATA_DIR": str(self.directory)}):
             recorder = chat.TwitchLiveChatRecorder("channel", str(self.directory / "capture.jsonl"),

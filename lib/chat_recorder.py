@@ -11,6 +11,7 @@ import os
 import random
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ import time
 import urllib.request
 import uuid
 from datetime import datetime, timezone
+from itertools import chain
 
 if __package__:
     from .connection_policy import redact_proxy_credentials
@@ -695,6 +697,31 @@ def _unix_time(value):
     return number if number is not None and 0 <= number <= 253402300799 else None
 
 
+def _monotonic_message_time(record, origin):
+    if not isinstance(origin, dict):
+        return None
+    local_monotonic = _finite_number(record.get("local_monotonic"))
+    origin_wall = _unix_time(origin.get("wall_time"))
+    origin_monotonic = _finite_number(origin.get("monotonic_time"))
+    if (local_monotonic is not None and origin_wall is not None
+            and origin_monotonic is not None and local_monotonic >= origin_monotonic):
+        return _unix_time(origin_wall + (local_monotonic - origin_monotonic))
+    return None
+
+
+def _estimate_large_clock_bias(samples):
+    """Estimate a gross clock mismatch using consistent pairs across several messages."""
+    if len(samples) < 5:
+        return 0.0
+    bias = statistics.median(difference for _, difference in samples)
+    if abs(bias) < 60.0:
+        return 0.0
+    agreeing_times = [timestamp for timestamp, difference in samples if abs(difference - bias) <= 2.0]
+    if len(agreeing_times) < max(5, 0.8 * len(samples)):
+        return 0.0
+    return bias if max(agreeing_times) - min(agreeing_times) >= 10.0 else 0.0
+
+
 def resolve_raw_message_time(record, clock_origins=None):
     """Return (UTC timestamp, evidence source) from new and legacy chat records.
 
@@ -718,20 +745,17 @@ def resolve_raw_message_time(record, clock_origins=None):
     capture_id = record.get("capture_id")
     origin = ((clock_origins or {}).get(capture_id)
               if isinstance(capture_id, str) else None)
-    local_monotonic = _finite_number(record.get("local_monotonic"))
-    if isinstance(origin, dict) and local_monotonic is not None:
-        origin_wall = _unix_time(origin.get("wall_time"))
-        origin_monotonic = _finite_number(origin.get("monotonic_time"))
-        if origin_wall is not None and origin_monotonic is not None and local_monotonic >= origin_monotonic:
-            timestamp = _unix_time(origin_wall + local_monotonic - origin_monotonic)
-            if timestamp is not None:
-                return timestamp, "capture_monotonic"
+    timestamp = _monotonic_message_time(record, origin)
+    if timestamp is not None:
+        return timestamp, "capture_monotonic"
 
     timestamp = _unix_time(record.get("local_time"))
     return (timestamp, "local_wall") if timestamp is not None else (None, "missing")
 
 
-def convert_raw_chat_to_td_json(raw_log_path, output_json_path, streamer_login, streamer_id, start_wall_time, duration_seconds, delay_seconds=8.0, proxy=None, strict_duration=False, session_id=None):
+def convert_raw_chat_to_td_json(raw_log_path, output_json_path, streamer_login, streamer_id, start_wall_time,
+                               duration_seconds, delay_seconds=8.0, proxy=None, strict_duration=False,
+                               session_id=None, *, local_clock_origin=None, report_timing=None):
     """Convert raw JSONL chat log to TwitchDownloader-compatible JSON.
     delay_seconds accounts for viewer-side stream delay (default 8s).
     Preserves all messages, and labels deleted messages, timeouts and permanent bans.
@@ -746,6 +770,7 @@ def convert_raw_chat_to_td_json(raw_log_path, output_json_path, streamer_login, 
     user_bans = []
     clock_origins = {}
     timestamp_sources = {}
+    clock_pairs = []
 
     with open(raw_log_path, "r", encoding="utf-8") as f:
         for line in f:
@@ -788,7 +813,12 @@ def convert_raw_chat_to_td_json(raw_log_path, output_json_path, streamer_login, 
                     "rec": rec,
                     "tags": tags,
                     "msg_time": msg_time,
+                    "timestamp_source": timestamp_source,
                 })
+                if session_id is not None and rec.get("session_id") == session_id and timestamp_source == "twitch_server":
+                    receipt = _monotonic_message_time(rec, local_clock_origin)
+                    if receipt is not None:
+                        clock_pairs.append((msg_time, receipt - msg_time))
             elif cmd == "CLEARMSG":
                 target_id = tags.get("target-msg-id")
                 if target_id:
@@ -799,14 +829,24 @@ def convert_raw_chat_to_td_json(raw_log_path, output_json_path, streamer_login, 
                     user_bans.append({
                         "user": target_user,
                         "duration": tags.get("ban-duration"),
-                        "time": msg_time
+                        "msg_time": msg_time,
+                        "timestamp_source": timestamp_source,
                     })
+
+    clock_bias = _estimate_large_clock_bias(clock_pairs)
+    if clock_bias:
+        start_wall_time -= clock_bias
+        for item in chain(raw_messages, user_bans):
+            if item["timestamp_source"] != "twitch_server":
+                item["msg_time"] -= clock_bias
+        if report_timing is not None:
+            report_timing(f"Adjusted locally estimated video start by {-clock_bias:+.3f}s using Twitch timestamps.")
 
     # Map bans and timeouts to the offending message
     ban_badges = {}
     for ban in user_bans:
         target_user = ban["user"]
-        ban_time = ban["time"]
+        ban_time = ban["msg_time"]
         dur = ban["duration"]
 
         if dur:
@@ -951,6 +991,12 @@ def convert_raw_chat_to_td_json(raw_log_path, output_json_path, streamer_login, 
     # Do not shift messages from another part into this video's timeline.
 
     if not comments:
+        if raw_messages and report_timing is not None:
+            timestamps = [item["msg_time"] for item in raw_messages]
+            interval_start = start_wall_time + delay_seconds
+            report_timing(f"Chat timing: {len(timestamps)} messages; timestamps "
+                          f"{min(timestamps):.3f}–{max(timestamps):.3f}; video window starts at "
+                          f"{interval_start:.3f} with duration {duration_seconds}s.")
         logger.warning(f"No comments matched video timeframe for {output_json_path}. Skipping JSON creation.")
         return None
 

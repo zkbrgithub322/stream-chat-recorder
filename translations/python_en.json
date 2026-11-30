@@ -70,6 +70,8 @@
   "Офлайн": "Offline",
   "Стрим сейчас не идёт": "The channel is currently offline",
   "Файлы записи сохранены": "Recording files saved",
+  "Исходное видео сохранено. Не удалось наложить чат. Подробности в логе.": "Original video saved. The chat overlay failed. See the log for details.",
+  "Исходное видео сохранено. За время записи не найдено сообщений для наложения.": "Original video saved. No chat messages were found within the recording.",
   "Эфир завершён без записи": "Stream ended before recording",
   "ожидаем замер": "awaiting data",
   " · растёт": " · growing",

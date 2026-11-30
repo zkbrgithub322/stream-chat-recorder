@@ -293,6 +293,11 @@ def resolve_video_timing(session_or_dict, video_path, duration, legacy_mtime=Non
                     " Media progress reset within this part; the source anchor confirms its beginning, not synchronization after an internal gap.").strip()
             return result
     warning = "Estimated from local observations; transport latency and initial local-clock bias are unknown."
+    created_wall = _finite(data.get("created_wall_time"))
+    created_monotonic = _finite(data.get("created_monotonic_time"))
+    origin = None
+    if created_wall is not None and created_monotonic is not None:
+        origin = {"wall_time": created_wall, "monotonic_time": created_monotonic}
     if data.get("clock_events"):
         warning += " A wall-clock change was detected; observations use the session's monotonic clock."
     if data.get("from_start"):
@@ -316,7 +321,7 @@ def resolve_video_timing(session_or_dict, video_path, duration, legacy_mtime=Non
             candidates.append(wall - elapsed)
         if candidates and not timing.get("progress_discontinuity"):
             result.update(start_wall_time=min(candidates), method="observed_media_progress",
-                          confidence="estimated", warning=warning)
+                          confidence="estimated", warning=warning, local_clock_origin=origin)
             return result
         if timing.get("progress_discontinuity"):
             warning += " Media progress reset; a single progress origin was not used."
@@ -325,7 +330,7 @@ def resolve_video_timing(session_or_dict, video_path, duration, legacy_mtime=Non
             wall = _normalized_wall(data, growth)
             if wall is not None:
                 result.update(start_wall_time=wall - duration, method="observed_last_growth",
-                              confidence="estimated", warning=warning)
+                              confidence="estimated", warning=warning, local_clock_origin=origin)
                 return result
     mtime = _finite(legacy_mtime)
     if mtime is not None and duration is not None and duration > 0:

@@ -781,6 +781,28 @@ class WatchdogRecoveryTests(unittest.TestCase):
         self.assertEqual(process_chat.call_args.args[0], [str(part1)])
         self.assertNotIn("state=cancelled reason=no_media", log.getvalue())
 
+    def test_completed_capture_reports_missing_chat_overlay_and_keeps_video(self):
+        output = self.directory / "record.mp4"
+        chat = Mock(thread=Mock())
+        chat.thread.is_alive.return_value = True
+
+        def launch(*args, **kwargs):
+            output.write_bytes(b"recorded media")
+            return FakeDownloader(returncode=0)
+
+        for status, lifecycle in (("no_comments", "ended reason=chat_empty"),
+                                  ("failed", "incomplete reason=chat_processing_failed")):
+            with self.subTest(status=status):
+                log = io.StringIO()
+                with patch.object(stream_chat_recorder.subprocess, "Popen", side_effect=launch), \
+                     patch.object(stream_chat_recorder, "TwitchLiveChatRecorder", return_value=chat), \
+                     patch.object(stream_chat_recorder, "is_chat_recording_enabled", return_value=True), \
+                     patch.object(stream_chat_recorder, "process_chat_for_recording", return_value=[{"status": status}]), \
+                     patch.object(sys, "stdout", log):
+                    self.assertEqual(self.run_recording(output), str(output))
+                self.assertIn(f"[LIFECYCLE] state={lifecycle} part=1 attempt=1 has_media=1", log.getvalue())
+                self.assertEqual(output.read_bytes(), b"recorded media")
+
     def test_success_exit_without_media_fails_before_any_reconnect_window(self):
         log = io.StringIO()
         with patch.object(stream_chat_recorder.subprocess, "Popen", return_value=FakeDownloader(returncode=0)), \

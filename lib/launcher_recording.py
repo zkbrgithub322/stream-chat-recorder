@@ -225,7 +225,7 @@ class RecordingState:
         if returncode:
             self.transition("incomplete" if self.stage == "incomplete" else "error")
             self.detail = tr('Код выхода {0}. Подробности в логе.').format(returncode)
-        elif self.stage != "incomplete":
+        elif self.stage != "incomplete" and (self.stage, self.reason) != ("ended", "chat_empty"):
             cancelled = self.stage == "cancelled" or (self.stop_requested and not self.has_media)
             self.transition("cancelled" if cancelled else "ended")
 
@@ -253,10 +253,15 @@ class RecordingState:
             return tr("Подготовка"), tr("Загружаем инструменты записи · только при первой необходимости")
         elif self.stage == "checking" and self.reason in {"startup_timeout", "source_confirmed"}:
             detail = tr("Ожидаем первые видеоданные")
+        elif self.stage == "incomplete" and self.reason == "chat_processing_failed":
+            detail = tr("Исходное видео сохранено. Не удалось наложить чат. Подробности в логе.")
         elif self.stage == "ended":
             if self.ended_offline:
                 return tr("Офлайн"), self.detail or tr("Стрим сейчас не идёт")
-            detail = tr("Файлы записи сохранены") if self.has_media else tr("Эфир завершён без записи")
+            if self.reason == "chat_empty":
+                detail = tr("Исходное видео сохранено. За время записи не найдено сообщений для наложения.")
+            else:
+                detail = tr("Файлы записи сохранены") if self.has_media else tr("Эфир завершён без записи")
         return badge, self.detail or detail
 
     def video_age(self, now):

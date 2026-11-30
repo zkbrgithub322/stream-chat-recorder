@@ -131,6 +131,21 @@ class GuiLifecycleTests(unittest.TestCase):
                 self.assertEqual(self.state.stage, state)
                 self.assertFalse(self.state.active)
 
+    def test_finished_recording_reports_chat_outcome(self):
+        for stage, reason, badge, detail in (
+            ("incomplete", "chat_processing_failed", "Частично",
+             "Исходное видео сохранено. Не удалось наложить чат. Подробности в логе."),
+            ("ended", "chat_empty", "Завершено",
+             "Исходное видео сохранено. За время записи не найдено сообщений для наложения."),
+        ):
+            with self.subTest(reason=reason):
+                self.setUp()
+                self.feed(f"[LIFECYCLE] state={stage} reason={reason} has_media=1")
+                self.state.finish(0)
+                self.assertEqual((self.state.stage, self.state.reason), (stage, reason))
+                self.assertEqual(self.state.presentation(), (badge, detail))
+                self.assertTrue(self.state.has_media)
+
     def test_log_activity_does_not_refresh_media_or_chat_telemetry(self):
         self.feed("[LIFECYCLE] state=recording reason=downloading has_media=1",
                   "[VIDEO_STATUS] part=1 bytes=1048576 age=55 free=1073741824",

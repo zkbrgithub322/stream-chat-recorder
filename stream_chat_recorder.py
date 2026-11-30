@@ -1018,7 +1018,8 @@ def process_chat_for_recording(finished_files, channel_name, chat_recorder, reco
         print(f"\033[94m  Converting chat for {os.path.basename(file_path)} (delay offset: {delay_seconds}s)...\033[0m")
         conversion_options = {}
         if timing is not None:
-            conversion_options = {"strict_duration": True, "session_id": timing.get("session_id")}
+            conversion_options = {"strict_duration": True, "session_id": timing.get("session_id"),
+                                  "local_clock_origin": timing.get("local_clock_origin"), "report_timing": _log}
         converted_json = convert_raw_chat_to_td_json(
             raw_log, json_path,
             streamer_login=channel_name, streamer_id=streamer_id,
@@ -1233,6 +1234,47 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
     part_durations = {}
     capture_proxy = None if direct_fallback_active else (
         http_proxy if declared_proxy is not None else get_configured_proxy())
+
+    record_chat = False
+
+    def finish_captured_chat(files):
+        session = runtime.session if runtime else None
+        try:
+            if chat_recorder:
+                chat_recorder.stop()
+            if not files or record_chat is False or not channel_name:
+                return None
+            if not chat_recorder:
+                raise RuntimeError(tr("Обработчик чата недоступен."))
+            proxy = "" if direct_fallback_active else (capture_proxy if declared_proxy is not None else None)
+            parts = process_chat_for_recording(files, channel_name, chat_recorder,
+                                               recording_session=session, proxy=proxy)
+        except Exception as error:
+            message = connection_policy.redact_proxy_credentials(str(error))
+            print("\033[93m⚠ " + tr("Ошибка обработки чата: {error}").format(error=message) + "\033[0m")
+            if session and files:
+                session.note_processing_result("error", parts=[
+                    dict(media_path=path, status="failed", output_path=None, error=message)
+                    for path in files
+                ], error=message)
+            return "chat_processing_failed"
+        statuses = {part["status"] for part in parts}
+        if "failed" in statuses:
+            return "chat_processing_failed"
+        if statuses and statuses <= {"no_chat", "no_comments"}:
+            return "chat_empty"
+        return None
+
+    def finish_captured_recording(files, reason):
+        chat_outcome = finish_captured_chat(files)
+        emit_recording_lifecycle("incomplete" if chat_outcome == "chat_processing_failed" else "ended",
+                                 chat_outcome or reason, part=part_num, attempt=attempt, has_media=True)
+        if chat_outcome is None and current_output:
+            composite = os.path.splitext(current_output)[0] + "_with_chat.mp4"
+            if os.path.isfile(composite):
+                print(f"\033[92m✓ Live recording saved to {composite}\033[0m\n")
+                return composite
+        return current_output
 
     try:
         if not direct_fallback_active and connection_policy.socks_proxy_url(declared_proxy):
@@ -1583,25 +1625,7 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
 
                     print("\n\033[92m" + tr("Запись остановлена пользователем. Обработка чата...") + "\033[0m")
                     emit_recording_lifecycle("finalizing", "stopped", part=part_num, attempt=attempt, has_media=True)
-                    if chat_recorder:
-                        try:
-                            chat_recorder.stop()
-                            files = usable_parts
-                            if files:
-                                process_chat_for_recording(
-                                    files, channel_name, chat_recorder,
-                                    recording_session=runtime.session if runtime else None,
-                                    proxy="" if direct_fallback_active else (capture_proxy if declared_proxy is not None else None),
-                                )
-                        except Exception as ce:
-                            print("\033[93m⚠ " + tr("Ошибка обработки чата: {error}").format(error=ce) + "\033[0m")
-                    emit_recording_lifecycle("ended", "stopped", part=part_num, attempt=attempt, has_media=True)
-                    base_no_ext = os.path.splitext(current_output)[0] if current_output else ""
-                    comp_mp4 = f"{base_no_ext}_with_chat.mp4"
-                    if os.path.isfile(comp_mp4):
-                        print(f"\033[92m✓ Live recording saved to {comp_mp4}\033[0m\n")
-                        return comp_mp4
-                    return current_output
+                    return finish_captured_recording(usable_parts, "stopped")
 
                 if sub_proc.returncode == 0 and not watchdog_stall:
                     finished_current = finalize_part_file(current_output)
@@ -1708,27 +1732,8 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
                     pass  # an informational check must never turn a good recording into a retry
 
                 current_output = finalize_part_file(current_output)
-                if chat_recorder:
-                    try:
-                        chat_recorder.stop()
-                        all_parts = collect_recorded_parts(output_path, part_num, current_output)
-                        if all_parts:
-                            process_chat_for_recording(
-                                all_parts, channel_name, chat_recorder,
-                                recording_session=runtime.session if runtime else None,
-                                proxy="" if direct_fallback_active else (capture_proxy if declared_proxy is not None else None),
-                            )
-                    except Exception as e:
-                        print(f"\033[93m⚠ Chat processing failed: {e}\033[0m")
-                base_no_ext = os.path.splitext(current_output)[0] if current_output else ""
                 session_status = "completed"
-                emit_recording_lifecycle("ended", "completed", part=part_num, attempt=attempt,
-                                         has_media=session_has_media)
-                comp_mp4 = f"{base_no_ext}_with_chat.mp4"
-                if os.path.isfile(comp_mp4):
-                    print(f"\033[92m✓ Live recording saved to {comp_mp4}\033[0m\n")
-                    return comp_mp4
-                return current_output
+                return finish_captured_recording(collect_recorded_parts(output_path, part_num, current_output), "completed")
             except Exception as e:
                 stop_recording_process(sub_proc)
                 if part_capture:
@@ -1761,17 +1766,7 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
                                 runtime.rename(output_path, renamed_first)
                     files = collect_recorded_parts(output_path, part_num, current_output)
                     session_has_media = session_has_media or bool(files)
-                    if chat_recorder:
-                        try:
-                            chat_recorder.stop()
-                            if files:
-                                process_chat_for_recording(
-                                    files, channel_name, chat_recorder,
-                                    recording_session=runtime.session if runtime else None,
-                                    proxy="" if direct_fallback_active else (capture_proxy if declared_proxy is not None else None),
-                                )
-                        except Exception as chat_error:
-                            logger.warning("Could not process incomplete recording chat: %s", chat_error)
+                    finish_captured_chat(files)
                     emit_recording_lifecycle("incomplete", "retry_exhausted", part=part_num,
                                              attempt=attempt, has_media=session_has_media)
                     print(f"\n\033[91m✖ Giving up after {attempt} attempt(s): {error_text}\033[0m\n")
@@ -1899,20 +1894,9 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
         session_has_media = session_has_media or bool(files)
         emit_recording_lifecycle("finalizing" if files else "cancelled", "stopped" if files else "no_media",
                                  part=part_num, attempt=attempt, has_media=session_has_media)
-        if chat_recorder:
-            try:
-                chat_recorder.stop()
-                if files:
-                    process_chat_for_recording(
-                        files, channel_name, chat_recorder,
-                        recording_session=runtime.session if runtime else None,
-                        proxy="" if direct_fallback_active else (capture_proxy if declared_proxy is not None else None),
-                    )
-            except Exception as ce:
-                print(f"\033[93m⚠ Chat processing failed: {ce}\033[0m")
         if files:
-            emit_recording_lifecycle("ended", "stopped", part=part_num, attempt=attempt, has_media=True)
-        return current_output
+            return finish_captured_recording(files, "stopped")
+        return None
     finally:
         if part_capture:
             part_capture.finish(reason="interrupted")
