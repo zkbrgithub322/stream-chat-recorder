@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -102,6 +103,29 @@ class GuiSettingsTests(unittest.TestCase):
             info = twitch_user_service.fetch_twitch_streamers_info(["alice", "bob", "charlie"])
             self.assertIs(info["alice"]["is_live"], False)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows certificate validation")
+    def test_twitch_metadata_requests_use_windows_certificate_validation(self):
+        import truststore
+
+        with patch.object(twitch_user_service.urllib.request, "urlopen") as open_url:
+            open_url.return_value.__enter__.return_value.read.return_value = b'{"data":{"users":[]}}'
+            twitch_user_service.fetch_twitch_streamers_info(["alice"])
+            status_context = open_url.call_args.kwargs["context"]
+
+        with patch.object(twitch_user_service.urllib.request, "build_opener") as build_opener:
+            response = build_opener.return_value.open.return_value.__enter__.return_value
+            response.geturl.return_value = "https://cdn.example.com/avatar.png"
+            response.headers = {}
+            response.read.return_value = b""
+            twitch_user_service._download_avatar_bytes(response.geturl.return_value)
+            redirect_handler, https_handler = build_opener.call_args.args
+
+        self.assertIsInstance(redirect_handler, twitch_user_service._HttpsOnlyRedirectHandler)
+        for context in (status_context, https_handler._context):
+            self.assertIsInstance(context, truststore.SSLContext)
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(context.check_hostname)
+
 
 @unittest.skipIf(QApplication is None, "PySide6 Essentials required")
 class QtLauncherTests(unittest.TestCase):
@@ -179,6 +203,25 @@ class QtLauncherTests(unittest.TestCase):
         reset.assert_not_called()
         changed.assert_called_once()
         self.assertEqual(self.model_row()["viewers"], 9)
+
+    def test_failed_live_status_refresh_ends_check_and_reports_error(self):
+        with (
+            patch.object(self.launcher._pool, "submit"),
+            patch.object(twitch_user_service.urllib.request, "urlopen", side_effect=TimeoutError("network timed out")),
+        ):
+            self.launcher.refresh()
+            self.assertEqual(self.launcher.summary, "Проверяем статусы")
+            self.launcher._fetch_channels(("alice", "bob"))
+            self.launcher._drain()
+        self.assertFalse(self.launcher.refreshing)
+        self.assertEqual(self.launcher.summary, "Не удалось обновить статусы")
+        self.assertIn("network timed out", self.launcher.notice)
+        self.assertEqual(self.model_row()["badge"], "Статус неизвестен")
+        self.assertFalse(self.model_row()["isOffline"])
+
+        self.launcher._apply_refresh({"alice": {"is_live": True}, "bob": {"is_live": False}}, {}, "")
+        self.assertEqual(self.launcher.summary, "В эфире 1 из 2")
+        self.assertTrue(self.model_row()["isLive"])
 
     def test_start_keeps_recorder_options_and_unique_uuid(self):
         self.assertNotIn("from_start", self.launcher.settings)

@@ -71,7 +71,7 @@ for distribution in ('PySide6-Essentials', 'shiboken6', 'PyInstaller',
                      'aiohttp', 'aiohappyeyeballs', 'aiosignal', 'attrs',
                      'certifi', 'charset-normalizer', 'frozenlist', 'idna',
                      'multidict', 'Pillow', 'propcache', 'psutil', 'pystray',
-                     'requests', 'six', 'urllib3', 'yarl'):
+                     'requests', 'six', 'truststore', 'urllib3', 'yarl'):
     resources += copy_metadata(distribution)
 
 a = Analysis(

@@ -2,6 +2,7 @@ from lib.i18n import tr
 import io
 import json
 import os
+import ssl
 import sys
 import threading
 import tempfile
@@ -18,6 +19,18 @@ CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
 _MAX_AVATAR_BYTES = 5 * 1024 * 1024
 _MAX_AVATAR_REDIRECTS = 3
 _history_lock = threading.RLock()
+
+
+def _twitch_https_context() -> ssl.SSLContext | None:
+    if sys.platform != "win32":
+        return None
+
+    import truststore
+
+    # Let Windows build and verify the chain on demand on a fresh installation.
+    context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.set_alpn_protocols(["http/1.1"])
+    return context
 
 
 def get_app_dir() -> str:
@@ -217,30 +230,27 @@ def fetch_twitch_streamers_info(logins: list[str]) -> dict[str, dict]:
         headers={"Client-Id": CLIENT_ID, "Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}
     )
     results = {}
-    try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            for u in (data.get("data") or {}).get("users", []) or []:
-                if not u or not u.get("login") or "stream" not in u:
-                    continue
-                lg = u["login"].lower()
-                st = u["stream"]
-                # A partial response can report a failed field as null.
-                if st is None and data.get("errors"):
-                    continue
-                results[lg] = {
-                    "id": u.get("id"),
-                    "login": lg,
-                    "display_name": u.get("displayName") or lg,
-                    "avatar_url": u.get("profileImageURL"),
-                    "is_live": st is not None,
-                    "stream_id": st.get("id") if st else None,
-                    "title": st.get("title", "") if st else "",
-                    "viewers": st.get("viewersCount", 0) if st else 0,
-                    "game": st.get("game", {}).get("displayName", "") if (st and st.get("game")) else "",
-                }
-    except Exception as e:
-        print(f"Error fetching Twitch GQL: {e}", file=sys.stderr)
+    with urllib.request.urlopen(req, timeout=8, context=_twitch_https_context()) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        for u in (data.get("data") or {}).get("users", []) or []:
+            if not u or not u.get("login") or "stream" not in u:
+                continue
+            lg = u["login"].lower()
+            st = u["stream"]
+            # A partial response can report a failed field as null.
+            if st is None and data.get("errors"):
+                continue
+            results[lg] = {
+                "id": u.get("id"),
+                "login": lg,
+                "display_name": u.get("displayName") or lg,
+                "avatar_url": u.get("profileImageURL"),
+                "is_live": st is not None,
+                "stream_id": st.get("id") if st else None,
+                "title": st.get("title", "") if st else "",
+                "viewers": st.get("viewersCount", 0) if st else 0,
+                "game": st.get("game", {}).get("displayName", "") if (st and st.get("game")) else "",
+            }
 
     return results
 
@@ -340,7 +350,10 @@ class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
 def _download_avatar_bytes(avatar_url: str, *, timeout: float = 5.0) -> bytes:
     if not _is_https_url(avatar_url):
         raise ValueError("Only https:// avatar URLs are allowed")
-    opener = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
+    opener = urllib.request.build_opener(
+        _HttpsOnlyRedirectHandler(),
+        urllib.request.HTTPSHandler(context=_twitch_https_context()),
+    )
     req = urllib.request.Request(avatar_url, headers={"User-Agent": "Mozilla/5.0"})
     with opener.open(req, timeout=timeout) as resp:
         if not _is_https_url(resp.geturl()):

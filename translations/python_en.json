@@ -90,6 +90,7 @@
   "Статус неизвестен": "Status unknown",
   "В эфире {0} из {1}": "{0} of {1} live",
   "Проверяем статусы": "Checking live status",
+  "Не удалось обновить статусы": "Could not refresh live status",
   "Введите имя стримера или ссылку на его канал Twitch.": "Enter a channel name or a Twitch channel link.",
   "Не удалось сохранить стримера. {0}": "Could not save the channel. {0}",
   "Не удалось удалить стримера. {0}": "Could not remove the channel. {0}",

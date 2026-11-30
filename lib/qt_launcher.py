@@ -320,6 +320,7 @@ class Launcher(QObject):
         self._alerts = LiveAlertTracker()
         self._refreshing = False
         self._refresh_again = False
+        self._status_refresh_error = ""
         self._session_rows = []
         self._sessions_busy = False
         self._sessions_visible = False
@@ -522,10 +523,16 @@ class Launcher(QObject):
                                    0 if row["active"] else 1 if row["isLive"] else 2,
                                    -row["viewers"] if not row["active"] and row["isLive"] else 0))
         self.model.update(rows)
+        summary = ""
         if self._history:
-            summary = tr('В эфире {0} из {1}').format(live, len(self._history)) if known else tr("Проверяем статусы")
-        else:
-            summary = ""
+            if self._refreshing:
+                summary = tr("Проверяем статусы")
+            elif self._status_refresh_error:
+                summary = tr("Не удалось обновить статусы")
+            elif known:
+                summary = tr('В эфире {0} из {1}').format(live, len(self._history))
+            else:
+                summary = tr("Статус неизвестен")
         if summary != self._summary:
             self._summary = summary
             self.summaryChanged.emit()
@@ -575,6 +582,7 @@ class Launcher(QObject):
             return
         self._refreshing = True
         self.refreshingChanged.emit()
+        self._publish_channels()
         self._pool.submit(self._fetch_channels, tuple(self._history))
 
     def _fetch_channels(self, logins):
@@ -599,8 +607,9 @@ class Launcher(QObject):
         self._info.update(accepted)
         self._avatars.update(avatars)
         alerts = self._alerts.observe(accepted)
-        if error and not self._closing:
+        if error and error != self._status_refresh_error and not self._closing:
             self._notify(tr('Не удалось обновить статусы. {0}').format(error))
+        self._status_refresh_error = error or (tr("Статус неизвестен") if not accepted else "")
         if alerts and not self._closing:
             names = [item.get("display_name") or item["login"] for item in alerts]
             if len(names) == 1:
