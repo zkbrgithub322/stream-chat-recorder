@@ -20,6 +20,7 @@ from lib import recording_runtime
 from lib import recording_sessions
 from lib import connection_policy
 from lib.app_paths import CHAT_RENDERING_TOOLS
+from lib.cli_output import ParentProcessMonitor, is_broken_pipe_error
 from lib.i18n import tr
 from lib.recording_session import RecordingSession, load_session
 
@@ -44,6 +45,8 @@ def core_functions(names, **extra):
                      CHAT_RENDERING_TOOLS=CHAT_RENDERING_TOOLS, _prepare_tools=lambda names: None,
                      probe_recording_live_status=lambda *a, **k: "unknown",
                      finalize_part_file=lambda path: path if path and Path(path).is_file() else None,
+                     ParentProcessMonitor=ParentProcessMonitor,
+                     is_broken_pipe_error=is_broken_pipe_error,
                      logger=logging.getLogger("test.session_integration"))
     namespace.update(extra)
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), namespace)

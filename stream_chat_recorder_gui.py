@@ -91,37 +91,9 @@ def save_gui_settings(data: dict):
 
 def _restore_cli_output_streams():
     """Windowed EXEs still need UTF-8 output when launched with redirected pipes."""
-    for name, std_id in (("stdout", -11), ("stderr", -12)):
-        existing_stream = getattr(sys, name)
-        if existing_stream is not None:
-            reconfigure = getattr(existing_stream, "reconfigure", None)
-            if reconfigure is not None:
-                reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
-            continue
-        stream = None
-        if sys.platform == "win32":
-            try:
-                import ctypes
-                import msvcrt
-                from ctypes import wintypes
-                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-                kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
-                kernel32.GetStdHandle.restype = wintypes.HANDLE
-                kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-                kernel32.DuplicateHandle.argtypes = [wintypes.HANDLE, wintypes.HANDLE,
-                    wintypes.HANDLE, ctypes.POINTER(wintypes.HANDLE), wintypes.DWORD,
-                    wintypes.BOOL, wintypes.DWORD]
-                kernel32.DuplicateHandle.restype = wintypes.BOOL
-                handle = kernel32.GetStdHandle(std_id & 0xFFFFFFFF)
-                current = kernel32.GetCurrentProcess()
-                duplicate = wintypes.HANDLE()
-                if handle and handle != wintypes.HANDLE(-1).value and kernel32.DuplicateHandle(
-                        current, handle, current, ctypes.byref(duplicate), 0, False, 2):
-                    fd = msvcrt.open_osfhandle(duplicate.value, os.O_WRONLY | os.O_BINARY)
-                    stream = os.fdopen(fd, "w", encoding="utf-8", errors="replace", buffering=1)
-            except (OSError, ValueError):
-                pass
-        setattr(sys, name, stream or open(os.devnull, "w", encoding="utf-8"))
+    from lib.cli_output import restore_cli_output_streams
+
+    restore_cli_output_streams(reconfigure_existing=True)
 
 
 def main():

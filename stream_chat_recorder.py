@@ -26,6 +26,7 @@ from lib.app_paths import (
     default_recording_directory, find_external_tool,
 )
 from lib.app_version import APP_VERSION
+from lib.cli_output import ParentProcessMonitor, is_broken_pipe_error, restore_cli_output_streams
 from lib.i18n import tr
 from lib.chat_position_gui import is_streamer_chat_enabled, load_chat_position, prompt_chat_position_gui
 from lib.chat_recorder import (
@@ -378,7 +379,11 @@ def stop_recording_process(process, timeout=5):
 
 def emit_recording_lifecycle(state, reason, *, part=1, attempt=1, has_media=False):
     """Stable GUI events describe observations, rather than guessing from errors."""
-    print(f"[LIFECYCLE] state={state} reason={reason} part={part} attempt={attempt} has_media={int(bool(has_media))}", flush=True)
+    try:
+        print(f"[LIFECYCLE] state={state} reason={reason} part={part} attempt={attempt} has_media={int(bool(has_media))}", flush=True)
+    except OSError as exc:
+        if not is_broken_pipe_error(exc):
+            raise
 
 
 def probe_recording_live_status(channel_name, direct=False, *, proxy_url=None):
@@ -476,7 +481,7 @@ def _forward_recording_output(process, part_capture=None, failure_state=None):
         process.stdout.close()
 
 
-def wait_for_reconnect_and_record(base_command, next_output_path, budget_seconds, interval_seconds, channel_name=None, reason="post_stream", runtime=None, direct_fallback=False, lifecycle=None, session_id=None):
+def wait_for_reconnect_and_record(base_command, next_output_path, budget_seconds, interval_seconds, channel_name=None, reason="post_stream", runtime=None, direct_fallback=False, lifecycle=None, session_id=None, parent_exited=None):
     """
     Quietly polls -- a quick yt-dlp attempt with no --wait-for-video, not
     the recording's own long internal wait -- every interval_seconds for
@@ -527,11 +532,12 @@ def wait_for_reconnect_and_record(base_command, next_output_path, budget_seconds
 
         while True:
             # Check if user requested to skip wait / stop immediately from GUI
-            if os.path.isfile(stop_flag_file):
-                try:
-                    os.remove(stop_flag_file)
-                except Exception:
-                    pass
+            if os.path.isfile(stop_flag_file) or (parent_exited and parent_exited()):
+                if os.path.isfile(stop_flag_file):
+                    try:
+                        os.remove(stop_flag_file)
+                    except Exception:
+                        pass
                 print("\n\033[92m" + tr("Проверка реконнекта пропущена пользователем. Запуск обработки видео...") + "\033[0m")
                 sys.stdout.flush()
                 return None, None
@@ -697,11 +703,12 @@ def wait_for_reconnect_and_record(base_command, next_output_path, budget_seconds
                 # Responsive sleep checking for stop flag every 0.5s
                 sleep_deadline = time.monotonic() + min(interval_seconds, remaining)
                 while time.monotonic() < sleep_deadline:
-                    if os.path.isfile(stop_flag_file):
-                        try:
-                            os.remove(stop_flag_file)
-                        except Exception:
-                            pass
+                    if os.path.isfile(stop_flag_file) or (parent_exited and parent_exited()):
+                        if os.path.isfile(stop_flag_file):
+                            try:
+                                os.remove(stop_flag_file)
+                            except Exception:
+                                pass
                         print("\n\033[92m" + tr("Проверка реконнекта пропущена пользователем. Запуск обработки видео...") + "\033[0m")
                         sys.stdout.flush()
                         return None, None
@@ -1472,6 +1479,7 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
         http_proxy if declared_proxy is not None else get_configured_proxy())
 
     record_chat = False
+    parent_monitor = ParentProcessMonitor.from_env("STREAMCHATRECORDER_PARENT_PID")
 
     def finish_captured_chat(files):
         session = runtime.session if runtime else None
@@ -1734,12 +1742,13 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
                     while process.poll() is None:
                         if capture:
                             capture.sample()
-                        if os.path.isfile(flag_file):
+                        if os.path.isfile(flag_file) or parent_monitor.exited():
                             stop_requested = True
-                            try:
-                                os.remove(flag_file)
-                            except Exception:
-                                pass
+                            if os.path.isfile(flag_file):
+                                try:
+                                    os.remove(flag_file)
+                                except Exception:
+                                    pass
                             _kill_proc_tree(process)
                             break
                         if failure_state.get("offline") and failure_state.get("has_media"):
@@ -1819,6 +1828,8 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
                             raise process_stop_error
                 watcher_thread.join(timeout=1.0)
                 drain_thread.join(timeout=1.0)
+                if not stop_requested and parent_monitor.exited():
+                    stop_requested = True
                 session_has_media = session_has_media or failure_state.get("has_media", False)
                 if watchdog_stall:
                     failure_state["offline"] = probe_recording_live_status(
@@ -1922,7 +1933,8 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
                     new_output, _ = wait_for_reconnect_and_record(
                         current_command, candidate_output, budget, reconnect_interval,
                         channel_name=channel_name, reason=reason, runtime=runtime,
-                        direct_fallback=direct_fallback_active, lifecycle=reconnect_state, session_id=session_id
+                        direct_fallback=direct_fallback_active, lifecycle=reconnect_state,
+                        session_id=session_id, parent_exited=parent_monitor.exited,
                     )
                     if new_output is None:
                         part_num -= 1
@@ -1945,11 +1957,12 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
                         stall_reason = reconnect_state["watchdog"]
                         failure_state.update(reconnect_state)
                         raise RuntimeError("Resumed recording stopped growing; stream end is unconfirmed")
-                    if os.path.isfile(stop_flag_file):
-                        try:
-                            os.remove(stop_flag_file)
-                        except OSError:
-                            pass
+                    if os.path.isfile(stop_flag_file) or parent_monitor.exited():
+                        if os.path.isfile(stop_flag_file):
+                            try:
+                                os.remove(stop_flag_file)
+                            except OSError:
+                                pass
                         break
 
                 if attempt > 1 or part_num > 1:
@@ -1988,6 +2001,8 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
                 stop_recording_process(sub_proc)
                 if part_capture:
                     part_capture.finish(reason="failed")
+                if parent_monitor.exited():
+                    raise KeyboardInterrupt
 
                 is_unbounded_wait = any(arg == "--wait-for-video" or arg.startswith("--wait-for-video=")
                                         for arg in current_command)
@@ -2127,7 +2142,7 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
 
                 retry_deadline = time.monotonic() + (0 if switched_to_direct else delay)
                 while time.monotonic() < retry_deadline:
-                    if os.path.isfile(stop_flag_file):
+                    if os.path.isfile(stop_flag_file) or parent_monitor.exited():
                         raise KeyboardInterrupt
                     if proxy and not direct_fallback_active:
                         try:
@@ -2184,6 +2199,7 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
                 socks_bridge.close()
             except Exception:
                 pass
+        parent_monitor.close()
 
 
 def _session_uuid(value):
@@ -2195,6 +2211,8 @@ def _session_uuid(value):
 
 def main_cli(argv=None):
     """Handle commands used by the recorder launcher."""
+    if os.environ.get("STREAMCHATRECORDER_NO_WINDOW") == "1":
+        restore_cli_output_streams(reconfigure_existing=True)
     parser = argparse.ArgumentParser(prog="StreamChatRecorder", description=tr("Запись прямых эфиров Twitch с возможностью сохранить чат."))
     parser.add_argument("--version", action="version", version=f"Stream & Chat Recorder {APP_VERSION}")
     action = parser.add_mutually_exclusive_group()

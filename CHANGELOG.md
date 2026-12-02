@@ -1,5 +1,9 @@
 # Release notes
 
+## [v1.1.1] — 2026-12-03
+
+- Fixed an unhandled error popup when the launcher is force-closed through Windows Task Manager, ensuring child recording or wait workers exit cleanly while saving already captured footage.
+
 ## [v1.1.0] — 2026-12-02
 
 - Added per-channel auto-recording when monitored streamers go live, plus a confirmation prompt before disabling chat capture.

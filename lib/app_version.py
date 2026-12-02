@@ -5,7 +5,7 @@ The release workflow is defined in the repository root AGENTS.md.
 
 MAJOR = 1
 MINOR = 1
-PATCH = 0
+PATCH = 1
 BUILD = 0
 
 VERSION_INFO = (MAJOR, MINOR, PATCH)

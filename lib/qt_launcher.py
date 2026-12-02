@@ -865,7 +865,8 @@ class Launcher(QObject):
         environment[TOOL_DOWNLOADS_ENV] = "0"
         environment.update(STREAMCHATRECORDER_NO_WINDOW="1", PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8",
                            STREAMCHATRECORDER_RECORD_CHAT="1" if chat_enabled else "0",
-                           STREAMCHATRECORDER_DOWNLOAD_DIR=folder)
+                           STREAMCHATRECORDER_DOWNLOAD_DIR=folder,
+                           STREAMCHATRECORDER_PARENT_PID=str(os.getpid()))
         state.log.append(tr("Режим записи: напрямую") if direct else tr("Режим записи: автоопределение маршрута"))
         if self._chat_positions is None and self._settings["record_chat"]:
             state.log.append(tr("Не удалось прочитать настройки чата. Видео записывается без чата."))
