@@ -1,5 +1,9 @@
 # Release notes
 
+## [v1.1.2] — 2026-12-03
+
+- Added minimalist color-coded icons to every action in the channel menu and the Sessions cleanup menu so items are easier to scan at a glance.
+
 ## [v1.1.1] — 2026-12-03
 
 - Fixed an unhandled error popup when the launcher is force-closed through Windows Task Manager, ensuring child recording or wait workers exit cleanly while saving already captured footage.

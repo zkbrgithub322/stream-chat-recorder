@@ -373,7 +373,7 @@ Item {
                         id: menu
                         objectName: "channelActionsMenu"
                         parent: moreButton
-                        width: 226
+                        width: 248
                         height: Math.min(implicitHeight, Overlay.overlay ? Overlay.overlay.height - 8 : implicitHeight)
                         margins: 4
                         padding: 5
@@ -389,6 +389,8 @@ Item {
                         AppMenuItem {
                             objectName: "pinMenuItem"
                             text: card.entry.pinned ? qsTr("Открепить") : qsTr("Закрепить")
+                            iconName: card.entry.pinned ? "pin-off" : "pin"
+                            iconColor: "#c084fc"
                             visible: !!backend.settings.pin_streamers
                             height: visible ? implicitHeight : 0
                             onTriggered: backend.togglePinChannel(card.entry.login)
@@ -396,10 +398,14 @@ Item {
                         AppMenuItem {
                             objectName: "autoRecordMenuItem"
                             text: card.entry.autoRecord ? qsTr("Отключить автозапись") : qsTr("Автозапись эфиров")
+                            iconName: card.entry.autoRecord ? "auto-record-off" : "auto-record"
+                            iconColor: "#fb7185"
                             onTriggered: backend.toggleChannelAutoRecord(card.entry.login)
                         }
                         AppMenuItem {
                             text: qsTr("Ждать начала эфира")
+                            iconName: "wait-clock"
+                            iconColor: "#facc15"
                             visible: !card.entry.active && card.entry.isLive
                             height: visible ? implicitHeight : 0
                             onTriggered: backend.startRecording(card.entry.login, true)
@@ -407,6 +413,8 @@ Item {
                         AppMenuItem {
                             objectName: "chatToggleMenuItem"
                             text: card.entry.recordChat !== false ? qsTr("Отключить запись чата") : qsTr("Включить запись чата")
+                            iconName: card.entry.recordChat !== false ? "chat-off" : "chat"
+                            iconColor: "#a78bfa"
                             onTriggered: {
                                 if (card.entry.recordChat !== false)
                                     card.disableChannelChatRequested(card.entry)
@@ -416,29 +424,41 @@ Item {
                         }
                         AppMenuItem {
                             text: qsTr("Открыть папку")
+                            iconName: "folder-open"
+                            iconColor: "#fbbf77"
                             onTriggered: backend.openFolder(card.entry.login)
                         }
                         AppMenuItem {
                             text: qsTr("Изменить папку…")
+                            iconName: "folder-edit"
+                            iconColor: "#60a5fa"
                             onTriggered: backend.chooseChannelDirectory(card.entry.login)
                         }
                         AppMenuItem {
                             text: qsTr("Сбросить папку")
+                            iconName: "folder-reset"
+                            iconColor: "#fb923c"
                             enabled: !!card.entry.folder
                             onTriggered: backend.resetChannelDirectory(card.entry.login)
                         }
                         AppMenuItem {
                             text: qsTr("Открыть запись")
+                            iconName: "video-play"
+                            iconColor: "#6ee7b7"
                             enabled: !!card.entry.savedFile
                             onTriggered: backend.openRecording(card.entry.login)
                         }
                         AppMenuItem {
                             text: qsTr("Открыть лог")
+                            iconName: "log-file"
+                            iconColor: "#7dd3fc"
                             enabled: card.entry.active || card.entry.hasLog
                             onTriggered: card.logRequested(card.entry.login)
                         }
                         AppMenuItem {
                             text: qsTr("Удалить из списка")
+                            iconName: "trash"
+                            iconColor: "#f87171"
                             enabled: !card.entry.active
                             onTriggered: card.removalRequested(card.entry)
                         }

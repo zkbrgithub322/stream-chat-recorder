@@ -126,7 +126,7 @@ AppDialog {
                     parent: cleanupButton
                     x: cleanupButton.width - width
                     y: cleanupButton.height + 4
-                    width: 255
+                    width: 280
                     padding: 5
                     popupType: Popup.Item
 
@@ -139,6 +139,8 @@ AppDialog {
                     AppMenuItem {
                         objectName: "cleanupSelectedListAction"
                         text: qsTr("Убрать выбранную из списка…")
+                        iconName: "list-remove"
+                        iconColor: "#fbbf77"
                         enabled: dialog.canCleanSelection
                         onTriggered: dialog.requestCleanup(false, false)
                     }
@@ -146,6 +148,8 @@ AppDialog {
                     AppMenuItem {
                         objectName: "cleanupSelectedFilesAction"
                         text: qsTr("Удалить выбранную с файлами…")
+                        iconName: "trash"
+                        iconColor: "#f87171"
                         enabled: dialog.canCleanSelection
                         onTriggered: dialog.requestCleanup(false, true)
                     }
@@ -161,12 +165,16 @@ AppDialog {
                     AppMenuItem {
                         objectName: "cleanupAllListAction"
                         text: qsTr("Очистить весь список…")
+                        iconName: "list-clear"
+                        iconColor: "#fb923c"
                         onTriggered: dialog.requestCleanup(true, false)
                     }
 
                     AppMenuItem {
                         objectName: "cleanupAllFilesAction"
                         text: qsTr("Удалить все с файлами…")
+                        iconName: "trash-all"
+                        iconColor: "#fb7185"
                         onTriggered: dialog.requestCleanup(true, true)
                     }
                 }

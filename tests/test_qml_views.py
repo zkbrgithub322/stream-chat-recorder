@@ -10,6 +10,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
 try:
     from PySide6.QtCore import QMetaObject, QObject, QPointF, Qt, QUrl, Slot
+    from PySide6.QtGui import QColor
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuick import QQuickWindow
     from PySide6.QtTest import QTest
@@ -244,7 +245,7 @@ class QuickViewsTests(unittest.TestCase):
                             releases = launcher.releaseNotes
                             current = [entry["version"] for entry in releases if entry["current"]]
                             self.assertEqual(current, [f"v{launcher.version}"])
-                            self.assertEqual(len(releases), 3)
+                            self.assertEqual(len(releases), 4)
 
                             view = dialog.findChild(QObject, "releaseTimeline")
                             self.assertIsNotNone(view)
@@ -659,3 +660,114 @@ class QuickViewsTests(unittest.TestCase):
                     window2.hide()
                     qt.processEvents()
                     del engine2
+
+    def test_channel_and_sessions_menus_render_minimal_colored_icons(self):
+        qt = QApplication.instance() or QApplication(["StreamChatRecorder Menu Icons test"])
+        source = Path(__file__).resolve().parents[1]
+        chat_enabled = [True]
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(qt_launcher.channels, "ensure_dirs"),
+            patch.object(qt_launcher.channels, "get_history_file", return_value=str(Path(directory) / "streamers_history.json")),
+            patch.object(qt_launcher.channels, "load_streamer_history", return_value=[{"login": "sample"}]),
+            patch.object(qt_launcher.channels, "get_cached_avatar_path", return_value=str(Path(directory) / "avatar.png")),
+            patch.object(qt_launcher, "load_all_chat_positions", return_value={}),
+            patch.object(qt_launcher, "streamer_chat_preference", side_effect=lambda _pos, _login: chat_enabled[0]),
+            patch.object(qt_launcher, "get_default_directory", return_value=directory),
+            patch.object(qt_launcher, "load_gui_settings", return_value={"record_chat": True, "pin_streamers": True}),
+            patch.object(qt_launcher, "save_gui_settings"),
+            patch.object(qt_launcher.windows_startup, "is_autostart_enabled", return_value=False),
+            patch.object(qt_launcher.recording_sessions, "list_sessions", return_value=[]),
+        ):
+            launcher = qt_launcher.Launcher(source, auto_refresh=False)
+            self.addCleanup(launcher._pool.shutdown)
+            self.addCleanup(launcher._tray_pool.shutdown)
+            engine = QQmlApplicationEngine()
+            warnings = []
+            engine.warnings.connect(lambda entries: warnings.extend(error.toString() for error in entries))
+            engine.rootContext().setContextProperty("backend", launcher)
+            engine.setInitialProperties({"width": 680, "height": 500})
+            engine.load(QUrl.fromLocalFile(str(source / "qml" / "Main.qml")))
+            self.assertTrue(engine.rootObjects(), warnings)
+            window = engine.rootObjects()[0]
+            window.show()
+
+            def verify_menu_items(menu_obj, expected_count):
+                items = [
+                    child for child in menu_obj.findChildren(QObject)
+                    if child.property("iconName") is not None and child.objectName() != "menuItemIcon"
+                ]
+                self.assertEqual(len(items), expected_count)
+                colors = set()
+                for item in items:
+                    icon_name = item.property("iconName")
+                    self.assertTrue(bool(icon_name))
+                    color = QColor(item.property("iconColor"))
+                    self.assertTrue(color.isValid())
+                    self.assertNotEqual(color.name().lower(), "#bbb0c7")
+                    colors.add(color.name().lower())
+                    icon_item = item.findChild(QObject, "menuItemIcon")
+                    self.assertIsNotNone(icon_item, icon_name)
+                    self.assertEqual(icon_item.property("width"), 16)
+                    self.assertEqual(icon_item.property("height"), 16)
+                    label_item = item.findChild(QObject, "menuItemLabel")
+                    self.assertIsNotNone(label_item, icon_name)
+                    self.assertFalse(label_item.property("truncated"), label_item.property("text"))
+                self.assertEqual(len(colors), expected_count)
+                return items
+
+            try:
+                qt.processEvents()
+                channel_list = window.findChild(QObject, "channelList")
+                card = channel_list.property("currentItem")
+                self.assertIsNotNone(card)
+                more = card.findChild(QObject, "channelMoreButton")
+                menu = card.findChild(QObject, "channelActionsMenu")
+                more_point = more.mapToScene(QPointF(more.width() / 2, more.height() / 2)).toPoint()
+                QTest.mouseClick(window, Qt.MouseButton.LeftButton, pos=more_point)
+                self.assertTrue(_wait_until(lambda: menu.property("opened")))
+                qt.processEvents()
+
+                verify_menu_items(menu, 10)
+                pin_item = card.findChild(QObject, "pinMenuItem")
+                auto_item = card.findChild(QObject, "autoRecordMenuItem")
+                chat_item = card.findChild(QObject, "chatToggleMenuItem")
+                self.assertEqual(pin_item.property("iconName"), "pin")
+                self.assertEqual(auto_item.property("iconName"), "auto-record")
+                self.assertEqual(chat_item.property("iconName"), "chat-off")
+
+                chat_enabled[0] = False
+                launcher._history["sample"].update({"pinned": True, "auto_record": True})
+                launcher._publish_channels()
+                qt.processEvents()
+                self.assertEqual(pin_item.property("iconName"), "pin-off")
+                self.assertEqual(auto_item.property("iconName"), "auto-record-off")
+                self.assertEqual(chat_item.property("iconName"), "chat")
+
+                self.assertTrue(QMetaObject.invokeMethod(menu, "close"))
+                self.assertTrue(_wait_until(lambda: not menu.property("visible")))
+
+                sessions_dialog = window.findChild(QObject, "sessionsDialog")
+                self.assertTrue(QMetaObject.invokeMethod(sessions_dialog, "open"))
+                self.assertTrue(_wait_until(lambda: sessions_dialog.property("opened")))
+                self.assertTrue(_wait_until(lambda: not launcher.sessionsBusy))
+                launcher._set_sessions([dict(session_id="a" * 32, channel="sample", state="completed",
+                                             created="03.12.2026", can_retry=False, canOpen=False)], "")
+                qt.processEvents()
+
+                cleanup_button = window.findChild(QObject, "sessionCleanupMenuButton")
+                cleanup_menu = window.findChild(QObject, "sessionCleanupMenu")
+                self.assertTrue(QMetaObject.invokeMethod(cleanup_button, "clicked"))
+                self.assertTrue(_wait_until(lambda: cleanup_menu.property("opened")))
+                qt.processEvents()
+                cleanup_items = verify_menu_items(cleanup_menu, 4)
+                self.assertEqual([item.property("iconName") for item in cleanup_items],
+                                 ["list-remove", "trash", "list-clear", "trash-all"])
+
+                self.assertTrue(QMetaObject.invokeMethod(cleanup_menu, "close"))
+                self.assertTrue(QMetaObject.invokeMethod(sessions_dialog, "close"))
+                self.assertFalse(warnings, warnings)
+            finally:
+                window.hide()
+                qt.processEvents()
+                del engine
