@@ -294,6 +294,94 @@ AppDialog {
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
 
         Label {
+            text: qsTr("Файлы после записи")
+            font.family: Theme.bodyFont
+            font.pixelSize: 14
+            font.weight: Font.DemiBold
+            color: Theme.text
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Удалять исходное видео без чата")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.family: Theme.bodyFont
+                    font.pixelSize: 14
+                    color: Theme.text
+                    Accessible.ignored: true
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Только после успешного создания и проверки видео с чатом")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.family: Theme.bodyFont
+                    font.pixelSize: 12
+                    color: Theme.muted
+                    Accessible.ignored: true
+                }
+            }
+
+            PreferenceSwitch {
+                objectName: "delete_source_after_chatSwitch"
+                checked: !!backend.settings.delete_source_after_chat
+                Accessible.name: qsTr("Удалять исходное видео без чата")
+                onToggled: backend.setPreference("delete_source_after_chat", checked)
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Удалять логи и временные файлы в папке записи")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.family: Theme.bodyFont
+                    font.pixelSize: 14
+                    color: Theme.text
+                    Accessible.ignored: true
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Оставляет в папке только видео; архив чатов в профиле сохраняется")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.family: Theme.bodyFont
+                    font.pixelSize: 12
+                    color: Theme.muted
+                    Accessible.ignored: true
+                }
+            }
+
+            PreferenceSwitch {
+                objectName: "cleanup_recording_artifactsSwitch"
+                checked: !!backend.settings.cleanup_recording_artifacts
+                Accessible.name: qsTr("Удалять логи и временные файлы в папке записи")
+                onToggled: backend.setPreference("cleanup_recording_artifacts", checked)
+            }
+        }
+
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+
+        Label {
             text: qsTr("Список стримеров")
             font.family: Theme.bodyFont
             font.pixelSize: 14
@@ -336,7 +424,8 @@ AppDialog {
         Repeater {
             model: [
                 { key: "live_notifications", label: qsTr("Уведомлять о начале эфира") },
-                { key: "live_sound", label: qsTr("Звук при начале эфира") },
+                { key: "process_notifications", label: qsTr("Уведомлять о статусах записи и обработки") },
+                { key: "live_sound", label: qsTr("Звук уведомлений") },
                 { key: "hide_to_tray", label: qsTr("Сворачивать в трей") },
                 { key: "autostart", label: qsTr("Запускать при входе в Windows") }
             ]
@@ -357,7 +446,7 @@ AppDialog {
                 }
 
                 PreferenceSwitch {
-                    objectName: modelData.key + "Switch"
+                    objectName: parent.modelData.key + "Switch"
                     checked: !!backend.settings[parent.modelData.key]
                     enabled: parent.modelData.key !== "autostart" || backend.settings.autostart_available !== false
                     Accessible.name: parent.modelData.label
@@ -377,7 +466,7 @@ AppDialog {
             Layout.topMargin: 3
             Layout.bottomMargin: 18
             text: qsTr("Тест уведомления")
-            enabled: !!backend.settings.live_notifications || !!backend.settings.live_sound
+            enabled: !!backend.settings.live_notifications || !!backend.settings.process_notifications || !!backend.settings.live_sound
             onClicked: backend.testNotification()
         }
 

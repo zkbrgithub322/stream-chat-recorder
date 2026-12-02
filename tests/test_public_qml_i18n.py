@@ -69,6 +69,20 @@ with (
         QTest.qWait(35)
         record_chat = window.findChild(QQuickItem, "recordChatToggle")
         assert record_chat.property("text") == ("Записывать чат" if ru else "Record chat")
+        disable_dialog = window.findChild(QObject, "disableChatDialog")
+        assert disable_dialog.property("title") == ("Отключить запись чата?" if ru else "Disable chat capture?")
+        def _find_visual(item, name):
+            if item.objectName() == name:
+                return item
+            for child in item.childItems():
+                found = _find_visual(child, name)
+                if found is not None:
+                    return found
+            return None
+        settings_dlg = window.findChild(QObject, "settingsDialog")
+        settings_content = settings_dlg.property("contentItem")
+        for obj_name in ("delete_source_after_chatSwitch", "cleanup_recording_artifactsSwitch", "process_notificationsSwitch"):
+            assert _find_visual(settings_content, obj_name) is not None, obj_name
         credits = window.findChild(QObject, "creditsDialog")
         assert QMetaObject.invokeMethod(credits, "open")
         QTest.qWait(300)

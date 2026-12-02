@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from time import perf_counter
+from time import monotonic, perf_counter
 import uuid
 
 from PySide6.QtCore import QAbstractListModel, QFile, QModelIndex, QObject, Property, QSize, Qt, QTimer, QUrl, Signal, Slot
@@ -34,7 +34,8 @@ from lib import recording_sessions, twitch_user_service as channels, windows_sta
 from lib.chat_position_gui import (
     PRIORITY_LABELS,
     apply_default_priority_to_all, get_default_priority, set_default_priority,
-    load_all_chat_positions, streamer_chat_preference, toggle_streamer_chat_enabled,
+    load_all_chat_positions, set_streamer_chat_enabled, streamer_chat_preference,
+    toggle_streamer_chat_enabled,
 )
 from lib.launcher_recording import ANSI, CAPTURE_STAGES, RecordingState
 from lib.live_alerts import LiveAlertTracker
@@ -55,7 +56,11 @@ DEFAULT_WINDOW_WIDTH = 762
 DEFAULT_WINDOW_HEIGHT = 730
 MIN_WINDOW_WIDTH = 440
 MIN_WINDOW_HEIGHT = 300
-PREFERENCE_KEYS = ("record_chat", "direct_recording", "live_notifications", "live_sound", "hide_to_tray", "pin_streamers")
+PREFERENCE_KEYS = (
+    "record_chat", "direct_recording", "live_notifications", "process_notifications",
+    "live_sound", "hide_to_tray", "pin_streamers",
+    "delete_source_after_chat", "cleanup_recording_artifacts",
+)
 
 
 def get_default_directory():
@@ -297,7 +302,10 @@ class Launcher(QObject):
         self._tool_startup_checked = False
         self._tool_prompt_dismissed = bool(loaded_settings.get("tool_setup_prompt_dismissed"))
         self._tool_setup_stop = threading.Event()
-        self._settings = {key: bool(loaded_settings.get(key)) for key in PREFERENCE_KEYS}
+        self._settings = {
+            key: bool(loaded_settings.get(key, True if key == "process_notifications" else False))
+            for key in PREFERENCE_KEYS
+        }
         quality = loaded_settings.get("recording_quality")
         self._settings["recording_quality"] = quality if quality in RECORDING_QUALITIES else DEFAULT_RECORDING_QUALITY
         self._settings["default_priority"] = get_default_priority()
@@ -318,6 +326,8 @@ class Launcher(QObject):
         self._record_jobs = {}
         self._recovery_jobs = {}
         self._alerts = LiveAlertTracker()
+        self._auto_record_suppressed = {}
+        self._auto_record_missing_tools_notified = False
         self._refreshing = False
         self._refresh_again = False
         self._status_refresh_error = ""
@@ -516,6 +526,7 @@ class Launcher(QObject):
                 "hasLog": bool(state),
                 "canStop": bool(state and state.active and state.stage in CAPTURE_STAGES),
                 "pinned": bool(saved.get("pinned", False)),
+                "autoRecord": bool(saved.get("auto_record", False)),
                 "recordChat": record_chat,
             })
         pin_enabled = bool(self._settings.get("pin_streamers"))
@@ -600,12 +611,25 @@ class Launcher(QObject):
         finally:
             self._post(self._apply_refresh, info, avatars, error)
 
+    def _display_name(self, login):
+        info = self._info.get(login) or {}
+        saved = self._history.get(login) or {}
+        return info.get("display_name") or saved.get("display_name") or login
+
     def _apply_refresh(self, info, avatars, error):
         self._refreshing = False
         self.refreshingChanged.emit()
         accepted = {login: value for login, value in info.items() if login in self._history}
         self._info.update(accepted)
         self._avatars.update(avatars)
+        for login, data in accepted.items():
+            if data.get("is_live") is False:
+                self._auto_record_suppressed.pop(login, None)
+            elif data.get("is_live") is True:
+                sup = self._auto_record_suppressed.get(login)
+                sid = data.get("stream_id")
+                if sup and sup.get("stream_id") and sid and sid != sup["stream_id"]:
+                    self._auto_record_suppressed.pop(login, None)
         alerts = self._alerts.observe(accepted)
         if error and error != self._status_refresh_error and not self._closing:
             self._notify(tr('Не удалось обновить статусы. {0}').format(error))
@@ -618,9 +642,33 @@ class Launcher(QObject):
                 suffix = tr(' и ещё {0}').format(len(names) - 4) if len(names) > 4 else ""
                 self._send_notification(tr("Начались новые эфиры"), ", ".join(names[:4]) + suffix)
         self._publish_channels()
+        if not self._closing:
+            self._check_auto_record()
         if self._refresh_again:
             self._refresh_again = False
             self.refresh()
+
+    def _check_auto_record(self):
+        if self._closing:
+            return
+        now = monotonic()
+        for login, saved in tuple(self._history.items()):
+            if not saved.get("auto_record") or login in self._record_jobs:
+                continue
+            info = self._info.get(login) or {}
+            if info.get("is_live") is not True:
+                continue
+            sup = self._auto_record_suppressed.get(login)
+            if sup:
+                sid = info.get("stream_id")
+                if sup.get("until") == float("inf"):
+                    continue
+                if sup.get("stream_id") and sid and sup["stream_id"] == sid:
+                    continue
+                if now < sup.get("until", 0.0):
+                    continue
+                self._auto_record_suppressed.pop(login, None)
+            self._start_recording(login, False, auto_started=True)
 
     def _update_tool_setup(self, *, busy_tools=(), **changes):
         self._tool_setup = {
@@ -731,8 +779,12 @@ class Launcher(QObject):
             state, error = "error", tr("Не удалось проверить установленные инструменты. Повторите попытку.")
         if len(ready) == len(ALL_MANAGED_TOOLS):
             state, error = "ready", ""
+        if ready.issuperset(RECORDING_TOOLS):
+            self._auto_record_missing_tools_notified = False
         self._update_tool_setup(state=state, current="", phase="", received=0, total=0,
                                 error=error, cancelling=False)
+        if state == "ready" and not self._closing:
+            self._check_auto_record()
 
     @Slot()
     def cancelToolSetup(self):
@@ -740,9 +792,18 @@ class Launcher(QObject):
             self._tool_setup_stop.set()
             self._update_tool_setup(cancelling=True)
 
-    def _tools_available_for(self, names):
+    def _tools_available_for(self, names, *, interactive=True):
         if self._tool_setup["state"] == "unavailable" or self._tools_ready.issuperset(names):
             return True
+        if not interactive:
+            if self._tool_setup["state"] == "checking":
+                self._tools_ready = self._detect_tools()
+                if self._tools_ready.issuperset(names):
+                    return True
+            if not self._auto_record_missing_tools_notified:
+                self._auto_record_missing_tools_notified = True
+                self._notify(tr("Для автозаписи не хватает инструментов. Откройте «Инструменты для записи» в настройках."))
+            return False
         self.openToolSetup()
         return False
 
@@ -763,17 +824,29 @@ class Launcher(QObject):
 
     @Slot(str, bool)
     def startRecording(self, login, wait):
+        self._start_recording(login, wait, auto_started=False)
+
+    def _start_recording(self, login, wait, *, auto_started=False):
         if self._closing or login not in self._history or login in self._record_jobs:
             return
         self._chat_positions = load_all_chat_positions()
         streamer_chat_enabled = streamer_chat_preference(self._chat_positions, login)
         chat_enabled = bool(self._settings["record_chat"]) and streamer_chat_enabled
         required = ALL_MANAGED_TOOLS if chat_enabled else RECORDING_TOOLS
-        if not self._tools_available_for(required):
+        if not self._tools_available_for(required, interactive=not auto_started):
             return
+        if not auto_started:
+            self._auto_record_suppressed.pop(login, None)
         folder = self._folder(login)
-        state = RecordingState(uuid.uuid4().hex, Path(folder), "waiting" if wait else "checking")
-        state.log.append(tr('Запуск ожидания эфира {0}').format(login) if wait else tr('Запуск записи {0}').format(login))
+        stream_id = (self._info.get(login) or {}).get("stream_id")
+        state = RecordingState(
+            uuid.uuid4().hex, Path(folder), "waiting" if wait else "checking",
+            started_from_wait=bool(wait), auto_started=bool(auto_started), stream_id=stream_id,
+        )
+        if auto_started:
+            state.log.append(tr('Автозапись: обнаружен эфир {0}').format(login))
+        else:
+            state.log.append(tr('Запуск ожидания эфира {0}').format(login) if wait else tr('Запуск записи {0}').format(login))
         command = self._cli_command() + ["--record", login, "--skip-chat-gui", "--output-dir",
                                          folder, "--record-session-id", state.session_id]
         if wait:
@@ -784,6 +857,10 @@ class Launcher(QObject):
         direct = self._settings["direct_recording"]
         if direct:
             command.append("--record-direct")
+        if self._settings.get("delete_source_after_chat"):
+            command.append("--delete-source-after-chat")
+        if self._settings.get("cleanup_recording_artifacts"):
+            command.append("--cleanup-recording-artifacts")
         environment = os.environ.copy()
         environment[TOOL_DOWNLOADS_ENV] = "0"
         environment.update(STREAMCHATRECORDER_NO_WINDOW="1", PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8",
@@ -846,6 +923,21 @@ class Launcher(QObject):
             state.consume(line)
         if state.has_media and not had_media:
             self._mark_recorded(login)
+        if not self._closing:
+            if state.stage == "recording" and not state.recording_notified and (state.started_from_wait or state.auto_started):
+                state.recording_notified = True
+                name = self._display_name(login)
+                body = tr("Автоматическая запись эфира запущена.") if state.auto_started else tr("Эфир начался, идёт запись.")
+                self._send_notification(tr('{0} · Запись началась').format(name), body, category="process", sound=False)
+            if state.stage in {"rendering", "compositing"} and not state.processing_notified:
+                state.processing_notified = True
+                name = self._display_name(login)
+                self._send_notification(
+                    tr('{0} · Обработка записи').format(name),
+                    tr("Идёт рендер и наложение чата на видео."),
+                    category="process",
+                    sound=False,
+                )
         self._channels_dirty = True
         if self._log_login == login:
             self._log_dirty = True
@@ -863,6 +955,30 @@ class Launcher(QObject):
             if login in self._history:
                 self._info.setdefault(login, {})["is_live"] = False
             self._notify(tr('Стример {0} сейчас не в эфире. Для записи при запуске используйте «Ждать».').format(login))
+        if self._history.get(login, {}).get("auto_record"):
+            sid = state.stream_id or (self._info.get(login) or {}).get("stream_id")
+            if state.stop_requested:
+                self._auto_record_suppressed[login] = {"stream_id": sid, "until": float("inf")}
+            elif state.stage == "ended":
+                self._auto_record_suppressed[login] = {"stream_id": sid, "until": monotonic() + 180.0}
+            elif state.ended_offline:
+                self._auto_record_suppressed[login] = {"stream_id": sid, "until": monotonic() + 90.0}
+            elif state.stage in ("error", "incomplete"):
+                self._auto_record_suppressed[login] = {"stream_id": None, "until": monotonic() + 120.0}
+        if not self._closing:
+            name = self._display_name(login)
+            if state.stage == "ended" and state.has_media:
+                if state.reason == "chat_empty":
+                    body = tr("Исходное видео сохранено. Сообщений чата не найдено.")
+                elif state.saved_file:
+                    body = Path(state.saved_file).name
+                else:
+                    body = tr("Файлы записи сохранены.")
+                self._send_notification(tr('{0} · Запись завершена').format(name), body, category="process", sound=True)
+            elif state.stage == "incomplete":
+                self._send_notification(tr('{0} · Завершено частично').format(name), state.presentation()[1], category="process", sound=True)
+            elif state.stage == "error" and state.reason != "tool_setup":
+                self._send_notification(tr('{0} · Ошибка записи').format(name), state.presentation()[1], category="process", sound=True)
         self._publish_channels()
         if self._log_login == login:
             self._emit_log_changed()
@@ -880,6 +996,9 @@ class Launcher(QObject):
             self._notify(tr('Не удалось завершить запись. {0}').format(error))
             return
         state.stop_requested = True
+        if self._history.get(login, {}).get("auto_record"):
+            sid = state.stream_id or (self._info.get(login) or {}).get("stream_id")
+            self._auto_record_suppressed[login] = {"stream_id": sid, "until": float("inf")}
         state.transition("stopping")
         if state.has_media:
             state.detail = tr("Сохраняем записанные части")
@@ -1054,6 +1173,22 @@ class Launcher(QObject):
                 self._scan_tool_setup()
             self._notify(tr('Ошибка повторной обработки. {0}').format(result[-1] if result else '') if code
                          else tr("Повторная обработка завершена."))
+            if not self._closing:
+                channel = row.get("channel") or session_id
+                if code:
+                    self._send_notification(
+                        tr('{0} · Ошибка обработки').format(channel),
+                        result[-1] if result else tr("Повторная обработка завершилась с ошибкой."),
+                        category="process",
+                        sound=True,
+                    )
+                else:
+                    self._send_notification(
+                        tr('{0} · Обработка завершена').format(channel),
+                        tr("Повторная обработка завершена."),
+                        category="process",
+                        sound=True,
+                    )
             self.refreshSessions()
         try:
             env = dict(os.environ, STREAMCHATRECORDER_NO_WINDOW="1", PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
@@ -1212,6 +1347,28 @@ class Launcher(QObject):
         except OSError as error:
             self._notify(tr('Не удалось сохранить закрепление стримера. {0}').format(error))
 
+    @Slot(str)
+    def toggleChannelAutoRecord(self, login):
+        if self._closing:
+            return
+        clean = login.strip().lower()
+        if clean not in self._history:
+            return
+        target = not bool(self._history[clean].get("auto_record"))
+        try:
+            channels.set_streamer_auto_record(clean, target)
+        except OSError as error:
+            self._notify(tr('Не удалось сохранить автозапись для {0}. {1}').format(clean, error))
+            return
+        self._auto_record_suppressed.pop(clean, None)
+        self._history_changed()
+        self._notify(
+            tr('Автозапись для {0} включена.').format(clean) if target
+            else tr('Автозапись для {0} отключена.').format(clean)
+        )
+        if target:
+            self._check_auto_record()
+
     def _save_folder(self, login, path):
         try:
             channels.set_streamer_download_dir(login, path)
@@ -1276,6 +1433,20 @@ class Launcher(QObject):
         state_str = tr("включена") if new_state else tr("отключена")
         self._notify(tr('Запись чата для {0} {1}.').format(login, state_str))
 
+    @Slot(str, bool)
+    def setChannelChatEnabled(self, login, enabled):
+        login = login.strip().lower()
+        if login not in self._history:
+            return
+        try:
+            new_state = set_streamer_chat_enabled(login, bool(enabled))
+        except (OSError, ValueError) as error:
+            self._notify(tr('Не удалось изменить запись чата для {0}. {1}').format(login, error))
+            return
+        self._refresh_chat_profiles()
+        state_str = tr("включена") if new_state else tr("отключена")
+        self._notify(tr('Запись чата для {0} {1}.').format(login, state_str))
+
     @Slot(str)
     def openChatEditor(self, login):
         if login not in self._history:
@@ -1293,8 +1464,18 @@ class Launcher(QObject):
         except (OSError, RuntimeError) as error:
             self._notify(tr('Не удалось открыть редактор чата. {0}').format(error))
 
-    def _send_notification(self, title, message, *, test=False):
-        if self._settings["live_sound"]:
+    def _send_notification(self, title, message, *, test=False, category="live", sound=None):
+        if category == "process":
+            if not self._settings["process_notifications"]:
+                return
+            visual_enabled = True
+        elif test:
+            visual_enabled = bool(self._settings["live_notifications"] or self._settings["process_notifications"])
+        else:
+            visual_enabled = bool(self._settings["live_notifications"])
+
+        play_sound = bool(self._settings["live_sound"]) and (True if sound is None else bool(sound))
+        if play_sound:
             if sys.platform == "win32":
                 import winsound
                 try:
@@ -1303,7 +1484,7 @@ class Launcher(QObject):
                     QApplication.beep()
             else:
                 QApplication.beep()
-        if self._settings["live_notifications"]:
+        if visual_enabled:
             def visual():
                 if not self._tray.notify(title, message) and test:
                     self._post(self._notify, tr("Windows не показала уведомление."))

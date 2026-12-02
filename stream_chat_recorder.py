@@ -148,7 +148,8 @@ def _download_options(ffmpeg_path, quality):
 
 
 def quick_record_stream(streamer_or_url, *, skip_chat_gui=False, output_dir=None, wait=False,
-                        session_id=None, direct=False, quality=recording_quality.DEFAULT_RECORDING_QUALITY):
+                        session_id=None, direct=False, quality=recording_quality.DEFAULT_RECORDING_QUALITY,
+                        delete_source_after_chat=False, cleanup_recording_artifacts=False):
     """Record a Twitch channel now or wait for its next broadcast."""
     channel_name = _channel_login(streamer_or_url)
     session_id, output_path = new_live_recording_target(channel_name, session_id, directory=output_dir)
@@ -179,6 +180,8 @@ def quick_record_stream(streamer_or_url, *, skip_chat_gui=False, output_dir=None
         command, output_path=output_path, max_attempts=None if wait else 4,
         log_label=f"{'wait_and_record' if wait else 'quick_record'}: {channel_name}",
         channel_name=channel_name, session_id=session_id,
+        delete_source_after_chat=delete_source_after_chat,
+        cleanup_recording_artifacts=cleanup_recording_artifacts,
     )
     if final_path:
         print(f"Live recording saved to {final_path}")
@@ -822,7 +825,204 @@ def collect_recorded_parts(output_path, part_num, current_output=None):
     return result
 
 
-def process_chat_for_recording(finished_files, channel_name, chat_recorder, recording_session=None, *, output_paths=None, proxy=None):
+def _probe_media_streams(path, ffprobe_bin, timeout=20):
+    """Return basic stream presence and finite duration for a local media file."""
+    if not path or not os.path.isfile(path):
+        return None
+    cflags = _NO_CONSOLE
+    try:
+        result = subprocess.run(
+            [ffprobe_bin, "-v", "error", "-protocol_whitelist", "file",
+             "-show_entries", "format=duration:stream=codec_type,duration:stream_disposition=attached_pic",
+             "-of", "json", os.path.abspath(path)],
+            capture_output=True, timeout=timeout, creationflags=cflags,
+        )
+        if result.returncode != 0:
+            return None
+        metadata = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        return None
+
+    streams = [stream for stream in metadata.get("streams", [])
+               if isinstance(stream, dict) and not (stream.get("disposition") or {}).get("attached_pic")]
+    has_video = any(stream.get("codec_type") == "video" for stream in streams)
+    has_audio = any(stream.get("codec_type") == "audio" for stream in streams)
+    duration = None
+    for candidate in (
+        *(stream.get("duration") for stream in streams if stream.get("codec_type") == "video"),
+        metadata.get("format", {}).get("duration") if isinstance(metadata.get("format"), dict) else None,
+        *(stream.get("duration") for stream in streams if stream.get("codec_type") == "audio"),
+    ):
+        try:
+            value = float(candidate)
+        except (TypeError, ValueError):
+            continue
+        if 0 < value < float("inf"):
+            duration = value
+            break
+    return {"has_video": has_video, "has_audio": has_audio, "duration": duration}
+
+
+def _verify_composited_video(source_path, composited_path, ffprobe_bin, expected_duration=None):
+    """Verify composited video integrity before removing the original video without chat."""
+    if not source_path or not composited_path:
+        return False
+    if not os.path.isfile(source_path) or not os.path.isfile(composited_path):
+        return False
+    if os.path.normcase(os.path.realpath(source_path)) == os.path.normcase(os.path.realpath(composited_path)):
+        return False
+    try:
+        if os.path.getsize(composited_path) <= 1024:
+            return False
+    except OSError:
+        return False
+
+    comp = _probe_media_streams(composited_path, ffprobe_bin)
+    if not comp or not comp["has_video"] or not comp["duration"]:
+        return False
+
+    src = _probe_media_streams(source_path, ffprobe_bin)
+    if src is None:
+        return False
+    if src["has_audio"] and not comp["has_audio"]:
+        return False
+
+    ref_duration = src["duration"] or (
+        expected_duration if isinstance(expected_duration, (int, float)) and 0 < expected_duration < float("inf") else None
+    )
+    if ref_duration:
+        if comp["duration"] < max(0.5, ref_duration * 0.90):
+            return False
+        if abs(comp["duration"] - ref_duration) > max(10.0, ref_duration * 0.15):
+            return False
+    return True
+
+
+def _is_inside_raw_chats_archive(path):
+    if not path:
+        return False
+    try:
+        candidates = (Path(path), Path(path).resolve())
+    except OSError:
+        candidates = (Path(path),)
+    return any(
+        parent.name.casefold() == "raw_chats" and parent.parent.name.casefold() == "logs"
+        for candidate in candidates
+        for parent in candidate.parents
+    )
+
+
+def _cleanup_session_output_artifacts(output_path, part_num, finished_files, chat_recorder, *, session_has_media=True):
+    """Clean temporary files in the recording folder for this session, never touching logs/raw_chats."""
+    working_raw = getattr(chat_recorder, "raw_log_path", None) if chat_recorder else None
+    backup_raw = getattr(chat_recorder, "backup_raw_log_path", None) if chat_recorder else None
+    if working_raw and os.path.isfile(working_raw) and not _is_inside_raw_chats_archive(working_raw):
+        try:
+            working_size = os.path.getsize(working_raw)
+        except OSError:
+            working_size = None
+        can_remove_raw = working_size == 0
+        if not can_remove_raw and working_size is not None and backup_raw and os.path.isfile(backup_raw):
+            try:
+                distinct = (os.path.normcase(os.path.realpath(working_raw))
+                            != os.path.normcase(os.path.realpath(backup_raw)))
+                if distinct and os.path.getsize(backup_raw) >= working_size:
+                    can_remove_raw = True
+            except OSError:
+                pass
+        if can_remove_raw:
+            try:
+                os.remove(working_raw)
+            except OSError:
+                pass
+
+    seed_paths = []
+    if output_path:
+        seed_paths.append(output_path)
+        for index in range(1, max(1, int(part_num)) + 1):
+            seed_paths.append(next_part_path(output_path, index))
+    for path in finished_files or ():
+        if path:
+            seed_paths.append(path)
+
+    stems = {}
+    for candidate in seed_paths:
+        if not candidate:
+            continue
+        abs_path = os.path.abspath(candidate)
+        stem_path = os.path.splitext(abs_path)[0]
+        if stem_path.lower().endswith(".mp4") or stem_path.lower().endswith(".ts"):
+            stem_path = os.path.splitext(stem_path)[0]
+        stems.setdefault(os.path.normcase(stem_path), (stem_path, abs_path))
+
+    for stem_path, abs_path in stems.values():
+        parent_dir = os.path.dirname(stem_path)
+        stem_name = os.path.basename(stem_path)
+        always_remove = [
+            f"{abs_path}.ytdl",
+            f"{stem_path}.mp4.ytdl",
+            f"{stem_path}.ytdl",
+            f"{stem_path}.temp.mp4",
+            f"{stem_path}_chat.json",
+            f"{stem_path}_chat.mp4",
+            f"{stem_path}_chat_mask.mp4",
+        ]
+        for artifact in always_remove:
+            if artifact and os.path.isfile(artifact) and not _is_inside_raw_chats_archive(artifact):
+                try:
+                    os.remove(artifact)
+                except OSError:
+                    pass
+
+        if os.path.isdir(parent_dir):
+            prefix = f"{stem_name}."
+            try:
+                with os.scandir(parent_dir) as entries:
+                    for entry in entries:
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        name_lower = entry.name.lower()
+                        if entry.name.startswith(prefix) and (".part-frag" in name_lower or name_lower.endswith(".ytdl")):
+                            try:
+                                os.remove(entry.path)
+                            except OSError:
+                                pass
+            except OSError:
+                pass
+
+        has_final_video = any(
+            os.path.isfile(vpath) and os.path.getsize(vpath) > 1024
+            for vpath in (
+                abs_path if not abs_path.lower().endswith(".part") else "",
+                f"{stem_path}.mp4",
+                f"{stem_path}_with_chat.mp4",
+            )
+            if vpath
+        )
+        if not session_has_media or has_final_video:
+            part_candidates = [
+                f"{abs_path}.part" if not abs_path.lower().endswith(".part") else abs_path,
+                f"{stem_path}.mp4.part",
+                f"{stem_path}.ts.part",
+                f"{stem_path}.part",
+            ]
+            for part_path in part_candidates:
+                if part_path and os.path.isfile(part_path):
+                    try:
+                        os.remove(part_path)
+                    except OSError:
+                        pass
+        if not session_has_media and abs_path and os.path.isfile(abs_path):
+            try:
+                if os.path.getsize(abs_path) < 1024:
+                    os.remove(abs_path)
+            except OSError:
+                pass
+
+
+def process_chat_for_recording(finished_files, channel_name, chat_recorder, recording_session=None, *,
+                               output_paths=None, proxy=None,
+                               delete_source_after_chat=False, cleanup_recording_artifacts=False):
     """Render captured chat and return the outcome for each finished media part."""
     finished_files = list(finished_files)
     retry = output_paths is not None
@@ -971,7 +1171,12 @@ def process_chat_for_recording(finished_files, channel_name, chat_recorder, reco
 
         # Determine exact video start timestamp and log file
         out_dir = os.path.dirname(os.path.abspath(file_path))
-        chat_log_file = os.path.join(out_dir, "chat_render.log")
+        if cleanup_recording_artifacts and not retry:
+            app_log_dir = os.path.join(data_dir(), "logs")
+            os.makedirs(app_log_dir, exist_ok=True)
+            chat_log_file = os.path.join(app_log_dir, "chat_render.log")
+        else:
+            chat_log_file = os.path.join(out_dir, "chat_render.log")
         def _log(msg):
             ts = time.strftime("%Y-%m-%d %H:%M:%S")
             try:
@@ -1020,80 +1225,97 @@ def process_chat_for_recording(finished_files, channel_name, chat_recorder, reco
         if timing is not None:
             conversion_options = {"strict_duration": True, "session_id": timing.get("session_id"),
                                   "local_clock_origin": timing.get("local_clock_origin"), "report_timing": _log}
-        converted_json = convert_raw_chat_to_td_json(
-            raw_log, json_path,
-            streamer_login=channel_name, streamer_id=streamer_id,
-            start_wall_time=start_wall_time, duration_seconds=duration, delay_seconds=delay_seconds,
-            proxy=proxy, **conversion_options
-        )
-        if not converted_json:
-            if not os.path.isfile(raw_log):
-                return part_result(file_path, "failed", error=tr("Архив чата недоступен."))
-            _log("No chat comments matched the video timeframe.")
-            return part_result(file_path, "no_comments")
-
-        # Verify JSON has comments before rendering
+        converted_json = None
+        result = None
+        comments_count = 0
         try:
-            with open(converted_json, "r", encoding="utf-8") as jf:
-                jdata = json.load(jf)
-            comments = jdata.get("comments") if isinstance(jdata, dict) else None
-            if not isinstance(comments, list):
-                raise ValueError("Invalid comments field")
-            comments_count = len(comments)
-            _log(f"Converted chat JSON: {comments_count} comments found for video timeframe")
-        except (OSError, ValueError) as je:
-            _log(f"Failed to inspect chat JSON: {je}")
-            return part_result(file_path, "failed", error=tr("Не удалось прочитать подготовленный JSON чата. {error}").format(error=je))
+            converted_json = convert_raw_chat_to_td_json(
+                raw_log, json_path,
+                streamer_login=channel_name, streamer_id=streamer_id,
+                start_wall_time=start_wall_time, duration_seconds=duration, delay_seconds=delay_seconds,
+                proxy=proxy, **conversion_options
+            )
+            if not converted_json:
+                if not os.path.isfile(raw_log):
+                    return part_result(file_path, "failed", error=tr("Архив чата недоступен."))
+                _log("No chat comments matched the video timeframe.")
+                return part_result(file_path, "no_comments")
 
-        if not comments_count:
-            _log("WARNING: 0 comments matched the video timeframe! Skipping chat render/overlay to keep video clean.")
-            print("\033[93m  ⚠ No chat comments fell into the video timeframe. Video overlay skipped to avoid blank overlay.\033[0m")
-            return part_result(file_path, "no_comments")
+            # Verify JSON has comments before rendering
+            try:
+                with open(converted_json, "r", encoding="utf-8") as jf:
+                    jdata = json.load(jf)
+                comments = jdata.get("comments") if isinstance(jdata, dict) else None
+                if not isinstance(comments, list):
+                    raise ValueError("Invalid comments field")
+                comments_count = len(comments)
+                _log(f"Converted chat JSON: {comments_count} comments found for video timeframe")
+            except (OSError, ValueError) as je:
+                _log(f"Failed to inspect chat JSON: {je}")
+                return part_result(file_path, "failed", error=tr("Не удалось прочитать подготовленный JSON чата. {error}").format(error=je))
 
-        # Render chat video
-        _log(f"Starting TwitchDownloader render: {render_width}x{render_height} font={render_font_size} outline={outline} priority={priority}")
-        rendered = render_chat_video(
-            converted_json, chat_mp4,
-            width=render_width, height=render_height, framerate=30,
-            generate_mask=(layout == "overlay"),
-            font_size=render_font_size,
-            priority=priority,
-            outline=outline
-        )
-        if not rendered or not os.path.isfile(chat_mp4) or not os.path.getsize(chat_mp4):
-            _log("ERROR: Chat render failed or chat_mp4 was not produced.")
-            print("\033[93m  Chat render failed or skipped.\033[0m")
-            return part_result(file_path, "failed", error=tr("TwitchDownloader не создал видео чата."))
+            if not comments_count:
+                _log("WARNING: 0 comments matched the video timeframe! Skipping chat render/overlay to keep video clean.")
+                print("\033[93m  ⚠ No chat comments fell into the video timeframe. Video overlay skipped to avoid blank overlay.\033[0m")
+                return part_result(file_path, "no_comments")
 
-        # Composite chat onto video
-        _log(f"Starting FFmpeg composite: overlay_x={render_x}, overlay_y={render_y}, opacity={opacity}%")
-        composited = composite_chat_onto_video(
-            file_path, chat_mp4, staged_output,
-            layout=layout, mask_path=mask_mp4 if (layout == "overlay" and os.path.isfile(mask_mp4)) else None,
-            ffmpeg_bin=ffmpeg_bin, overlay_x=render_x, overlay_y=render_y,
-            opacity=opacity, chat_width=render_width, chat_height=render_height,
-            total_duration=duration,
-            priority=priority,
-            target_width=width,
-            target_height=height
-        )
-        if composited and os.path.isfile(staged_output) and os.path.getsize(staged_output):
-            if retry:
-                os.replace(staged_output, comp_mp4)
-            result = part_result(file_path, "success", output_path=os.path.abspath(comp_mp4))
-            _log(f"SUCCESS: Video with chat saved to {comp_mp4}")
-            print(f"\033[92m✓ Successfully saved video with chat: {os.path.basename(comp_mp4)}\033[0m")
-            print(f"\033[92m✓ Live recording saved to {comp_mp4}\033[0m")
-            # Auto-cleanup intermediate rendered files so only original .mp4 and _with_chat.mp4 remain
-            for temp_f in [json_path, chat_mp4, mask_mp4]:
-                if temp_f and os.path.isfile(temp_f):
+            # Render chat video
+            _log(f"Starting TwitchDownloader render: {render_width}x{render_height} font={render_font_size} outline={outline} priority={priority}")
+            rendered = render_chat_video(
+                converted_json, chat_mp4,
+                width=render_width, height=render_height, framerate=30,
+                generate_mask=(layout == "overlay"),
+                font_size=render_font_size,
+                priority=priority,
+                outline=outline
+            )
+            if not rendered or not os.path.isfile(chat_mp4) or not os.path.getsize(chat_mp4):
+                _log("ERROR: Chat render failed or chat_mp4 was not produced.")
+                print("\033[93m  Chat render failed or skipped.\033[0m")
+                return part_result(file_path, "failed", error=tr("TwitchDownloader не создал видео чата."))
+
+            # Composite chat onto video
+            _log(f"Starting FFmpeg composite: overlay_x={render_x}, overlay_y={render_y}, opacity={opacity}%")
+            composited = composite_chat_onto_video(
+                file_path, chat_mp4, staged_output,
+                layout=layout, mask_path=mask_mp4 if (layout == "overlay" and os.path.isfile(mask_mp4)) else None,
+                ffmpeg_bin=ffmpeg_bin, overlay_x=render_x, overlay_y=render_y,
+                opacity=opacity, chat_width=render_width, chat_height=render_height,
+                total_duration=duration,
+                priority=priority,
+                target_width=width,
+                target_height=height
+            )
+            if composited and os.path.isfile(staged_output) and os.path.getsize(staged_output):
+                if retry:
+                    os.replace(staged_output, comp_mp4)
+                result = part_result(file_path, "success", output_path=os.path.abspath(comp_mp4))
+                _log(f"SUCCESS: Video with chat saved to {comp_mp4}")
+                print(f"\033[92m✓ Successfully saved video with chat: {os.path.basename(comp_mp4)}\033[0m")
+                print(f"\033[92m✓ Live recording saved to {comp_mp4}\033[0m")
+                # Auto-cleanup intermediate rendered files so only original .mp4 and _with_chat.mp4 remain
+                for temp_f in [json_path, chat_mp4, mask_mp4]:
+                    if temp_f and os.path.isfile(temp_f):
+                        try:
+                            os.remove(temp_f)
+                        except Exception:
+                            pass
+            else:
+                _log("ERROR: FFmpeg did not create a complete composite.")
+                result = part_result(file_path, "failed", error=tr("FFmpeg не создал видео с чатом."))
+        finally:
+            if cleanup_recording_artifacts and not retry:
+                for temp_f in (json_path, chat_mp4, mask_mp4):
+                    if temp_f and os.path.isfile(temp_f):
+                        try:
+                            os.remove(temp_f)
+                        except OSError:
+                            pass
+                if (result is None or result.get("status") != "success") and staged_output and staged_output != file_path and os.path.isfile(staged_output):
                     try:
-                        os.remove(temp_f)
-                    except Exception:
+                        os.remove(staged_output)
+                    except OSError:
                         pass
-        else:
-            _log("ERROR: FFmpeg did not create a complete composite.")
-            result = part_result(file_path, "failed", error=tr("FFmpeg не создал видео с чатом."))
 
         if retry:
             return result
@@ -1133,6 +1355,19 @@ def process_chat_for_recording(finished_files, channel_name, chat_recorder, reco
             _log(f"Permanent flight recorder metadata archived to: {meta_path}")
         except Exception as me:
             _log(f"Warning: could not save metadata archive: {me}")
+
+        if delete_source_after_chat and result["status"] == "success":
+            if _verify_composited_video(file_path, comp_mp4, ffprobe_bin, expected_duration=duration):
+                try:
+                    os.remove(file_path)
+                except OSError as exc:
+                    _log(f"Could not delete original video without chat: {exc}")
+                else:
+                    result["source_deleted"] = True
+                    _log(f"Deleted original video without chat: {os.path.basename(file_path)}")
+                    print("  " + tr("Исходное видео без чата удалено: {filename}").format(filename=os.path.basename(file_path)))
+            else:
+                _log("Kept original video without chat because composited output failed verification.")
         return result
 
     parts = []
@@ -1177,7 +1412,8 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
                            min_duration_seconds=5400, reconnect_budget_seconds=3600,
                            post_stream_check_seconds=1500,
                            reconnect_interval=30, max_reconnects=3,
-                           channel_name=None, runtime=None, session_id=None):
+                           channel_name=None, runtime=None, session_id=None,
+                           delete_source_after_chat=False, cleanup_recording_artifacts=False):
     """
     Runs a yt-dlp command, retrying automatically with backoff if the
     process exits with an error (e.g. a local proxy client briefly
@@ -1247,8 +1483,12 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
             if not chat_recorder:
                 raise RuntimeError(tr("Обработчик чата недоступен."))
             proxy = "" if direct_fallback_active else (capture_proxy if declared_proxy is not None else None)
-            parts = process_chat_for_recording(files, channel_name, chat_recorder,
-                                               recording_session=session, proxy=proxy)
+            parts = process_chat_for_recording(
+                files, channel_name, chat_recorder,
+                recording_session=session, proxy=proxy,
+                delete_source_after_chat=delete_source_after_chat,
+                cleanup_recording_artifacts=cleanup_recording_artifacts,
+            )
         except Exception as error:
             message = connection_policy.redact_proxy_credentials(str(error))
             print("\033[93m⚠ " + tr("Ошибка обработки чата: {error}").format(error=message) + "\033[0m")
@@ -1267,12 +1507,18 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
 
     def finish_captured_recording(files, reason):
         chat_outcome = finish_captured_chat(files)
+        if cleanup_recording_artifacts:
+            _cleanup_session_output_artifacts(
+                output_path, part_num, files, chat_recorder, session_has_media=bool(files),
+            )
         emit_recording_lifecycle("incomplete" if chat_outcome == "chat_processing_failed" else "ended",
                                  chat_outcome or reason, part=part_num, attempt=attempt, has_media=True)
-        if chat_outcome is None and current_output:
-            composite = os.path.splitext(current_output)[0] + "_with_chat.mp4"
+        last_source = files[-1] if files else current_output
+        if last_source:
+            composite = os.path.splitext(last_source)[0] + "_with_chat.mp4"
             if os.path.isfile(composite):
-                print(f"\033[92m✓ Live recording saved to {composite}\033[0m\n")
+                if chat_outcome is None:
+                    print(f"\033[92m✓ Live recording saved to {composite}\033[0m\n")
                 return composite
         return current_output
 
@@ -1621,6 +1867,10 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
                                     os.remove(f)
                                 except Exception:
                                     pass
+                        if cleanup_recording_artifacts:
+                            _cleanup_session_output_artifacts(
+                                output_path, part_num, (), chat_recorder, session_has_media=False,
+                            )
                         return None
 
                     print("\n\033[92m" + tr("Запись остановлена пользователем. Обработка чата...") + "\033[0m")
@@ -1743,6 +1993,15 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
                                         for arg in current_command)
                 if not session_has_media and failure_state.get("offline") and not is_unbounded_wait:
                     session_status = "offline"
+                    if chat_recorder:
+                        try:
+                            chat_recorder.stop()
+                        except Exception:
+                            pass
+                    if cleanup_recording_artifacts:
+                        _cleanup_session_output_artifacts(
+                            output_path, part_num, (), chat_recorder, session_has_media=False,
+                        )
                     emit_recording_lifecycle("ended", "offline", part=part_num, attempt=attempt, has_media=False)
                     print(
                         "\n\033[93m" + tr("Канал {channel} сейчас не в эфире. Для автоматического старта записи используйте режим «Ждать» (--wait).").format(channel=channel_name) + "\033[0m\n"
@@ -1767,6 +2026,10 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
                     files = collect_recorded_parts(output_path, part_num, current_output)
                     session_has_media = session_has_media or bool(files)
                     finish_captured_chat(files)
+                    if cleanup_recording_artifacts:
+                        _cleanup_session_output_artifacts(
+                            output_path, part_num, files, chat_recorder, session_has_media=session_has_media,
+                        )
                     emit_recording_lifecycle("incomplete", "retry_exhausted", part=part_num,
                                              attempt=attempt, has_media=session_has_media)
                     print(f"\n\033[91m✖ Giving up after {attempt} attempt(s): {error_text}\033[0m\n")
@@ -1896,6 +2159,15 @@ def run_yt_dlp_with_retry(command, output_path=None, max_attempts=None, base_del
                                  part=part_num, attempt=attempt, has_media=session_has_media)
         if files:
             return finish_captured_recording(files, "stopped")
+        if chat_recorder:
+            try:
+                chat_recorder.stop()
+            except Exception:
+                pass
+        if cleanup_recording_artifacts:
+            _cleanup_session_output_artifacts(
+                output_path, part_num, (), chat_recorder, session_has_media=False,
+            )
         return None
     finally:
         if part_capture:
@@ -1934,12 +2206,17 @@ def main_cli(argv=None):
     parser.add_argument("--record-quality", choices=recording_quality.RECORDING_QUALITIES,
                         help=tr("Предпочтительное разрешение эфира."))
     parser.add_argument("--skip-chat-gui", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--delete-source-after-chat", action="store_true",
+                        help=tr("Удалить исходное видео без чата после успешного сведения."))
+    parser.add_argument("--cleanup-recording-artifacts", action="store_true",
+                        help=tr("Удалить логи и остаточные файлы из папки записи."))
     parser.add_argument("--output-dir", metavar="DIR", help=tr("Сохранить запись в папку DIR."))
     parser.add_argument("--wait", action="store_true", help=tr("Дождаться начала эфира."))
     args = parser.parse_args(argv)
 
     if not args.record and any((args.wait, args.record_direct, args.record_quality, args.record_session_id,
-                                args.skip_chat_gui, args.output_dir)):
+                                args.skip_chat_gui, args.output_dir,
+                                args.delete_source_after_chat, args.cleanup_recording_artifacts)):
         parser.error(tr("Для параметров записи укажите --record CHANNEL."))
     try:
         if args.process_session_id:
@@ -1949,6 +2226,8 @@ def main_cli(argv=None):
                 args.record, skip_chat_gui=args.skip_chat_gui, output_dir=args.output_dir,
                 wait=args.wait, session_id=args.record_session_id, direct=args.record_direct,
                 quality=args.record_quality or recording_quality.DEFAULT_RECORDING_QUALITY,
+                delete_source_after_chat=args.delete_source_after_chat,
+                cleanup_recording_artifacts=args.cleanup_recording_artifacts,
             )
         else:
             parser.print_help()

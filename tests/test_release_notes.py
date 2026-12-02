@@ -11,9 +11,11 @@ class ReleaseNotesTests(unittest.TestCase):
         for name in ("CHANGELOG.md", "CHANGELOG.ru.md"):
             with self.subTest(language=name):
                 releases = parse_release_notes((root / name).read_text(encoding="utf-8"), DISPLAY_VERSION)
-                release, = releases
+                self.assertGreaterEqual(len(releases), 2)
+                release = releases[0]
                 self.assertEqual(release["version"], f"v{DISPLAY_VERSION}")
                 self.assertTrue(release["current"])
+                self.assertFalse(releases[1]["current"])
 
     def test_matches_version_tokens_exactly_and_allows_missing_dates(self):
         notes = "## [v1.6.2.1] — 2026-11-05\n- Legacy\n## [v1.6.2] / [v1.6.1]\n- Combined"

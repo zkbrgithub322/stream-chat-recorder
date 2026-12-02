@@ -103,6 +103,22 @@
             <translation>Pin</translation>
         </message>
         <message>
+            <source>Авто</source>
+            <translation>Auto</translation>
+        </message>
+        <message>
+            <source>Автозапись включена: запись начнётся автоматически при старте эфира</source>
+            <translation>Auto-recording is enabled. Recording starts automatically when the stream goes live.</translation>
+        </message>
+        <message>
+            <source>Отключить автозапись</source>
+            <translation>Disable auto-recording</translation>
+        </message>
+        <message>
+            <source>Автозапись эфиров</source>
+            <translation>Auto-record streams</translation>
+        </message>
+        <message>
             <source>Ждать начала эфира</source>
             <translation>Wait for stream</translation>
         </message>
@@ -488,6 +504,22 @@ If the requested resolution is unavailable, an available one is used.</translati
             <source>Автоматически начать запись, как только стример запустит трансляцию</source>
             <translation>Start recording automatically when the channel goes live</translation>
         </message>
+        <message>
+            <source>Новые записи всех стримеров будут сохраняться без чата и без наложения чата на видео. Отключить запись чата?</source>
+            <translation>New recordings for all channels will be saved without capturing or overlaying chat. Disable chat capture?</translation>
+        </message>
+        <message>
+            <source>Новые записи для %1 будут сохраняться без чата и без наложения чата на видео. Отключить запись чата для этого стримера?</source>
+            <translation>New recordings for %1 will be saved without capturing or overlaying chat. Disable chat capture for this channel?</translation>
+        </message>
+        <message>
+            <source>Отключить запись чата?</source>
+            <translation>Disable chat capture?</translation>
+        </message>
+        <message>
+            <source>Отключить чат</source>
+            <translation>Disable chat</translation>
+        </message>
     </context>
     <context>
         <name>SessionCleanupDialog</name>
@@ -722,6 +754,26 @@ If the requested resolution is unavailable, an available one is used.</translati
             <translation>Use this CPU priority for every channel profile</translation>
         </message>
         <message>
+            <source>Файлы после записи</source>
+            <translation>Post-recording files</translation>
+        </message>
+        <message>
+            <source>Удалять исходное видео без чата</source>
+            <translation>Delete original video without chat</translation>
+        </message>
+        <message>
+            <source>Только после успешного создания и проверки видео с чатом</source>
+            <translation>Only after the video with chat is created and verified</translation>
+        </message>
+        <message>
+            <source>Удалять логи и временные файлы в папке записи</source>
+            <translation>Delete logs and temporary files in recording folder</translation>
+        </message>
+        <message>
+            <source>Оставляет в папке только видео; архив чатов в профиле сохраняется</source>
+            <translation>Keeps only videos in the recording folder; your profile chat archive is preserved</translation>
+        </message>
+        <message>
             <source>Список стримеров</source>
             <translation>Channel list</translation>
         </message>
@@ -738,8 +790,12 @@ If the requested resolution is unavailable, an available one is used.</translati
             <translation>Notify when a channel goes live</translation>
         </message>
         <message>
-            <source>Звук при начале эфира</source>
-            <translation>Play a sound when a channel goes live</translation>
+            <source>Уведомлять о статусах записи и обработки</source>
+            <translation>Notify about recording and processing status</translation>
+        </message>
+        <message>
+            <source>Звук уведомлений</source>
+            <translation>Notification sound</translation>
         </message>
         <message>
             <source>Сворачивать в трей</source>

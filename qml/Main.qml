@@ -72,6 +72,20 @@ ApplicationWindow {
         offlineRecordDialog.open()
     }
 
+    function requestDisableGlobalChat() {
+        disableChatDialog.mode = "global"
+        disableChatDialog.login = ""
+        disableChatDialog.message = qsTr("Новые записи всех стримеров будут сохраняться без чата и без наложения чата на видео. Отключить запись чата?")
+        disableChatDialog.open()
+    }
+
+    function requestDisableChannelChat(entry) {
+        disableChatDialog.mode = "channel"
+        disableChatDialog.login = entry.login
+        disableChatDialog.message = qsTr("Новые записи для %1 будут сохраняться без чата и без наложения чата на видео. Отключить запись чата для этого стримера?").arg(entry.displayName || entry.login)
+        disableChatDialog.open()
+    }
+
     function queueWindowSize() {
         if (window.visibility !== Window.Windowed || width < minimumWidth || height < minimumHeight)
             return
@@ -390,7 +404,14 @@ ApplicationWindow {
                                 Layout.preferredHeight: qualityCombo.implicitHeight
                                 text: qsTr("Записывать чат")
                                 checked: !!backend.settings.record_chat
-                                onToggled: backend.setPreference("record_chat", checked)
+                                onToggled: {
+                                    const wantChecked = checked
+                                    checked = Qt.binding(() => !!backend.settings.record_chat)
+                                    if (!wantChecked)
+                                        window.requestDisableGlobalChat()
+                                    else
+                                        backend.setPreference("record_chat", true)
+                                }
                             }
 
                             RowLayout {
@@ -629,6 +650,7 @@ ApplicationWindow {
                     onLogRequested: login => window.openLog(login)
                     onStopRequested: row => window.requestStop(row)
                     onOfflineRecordRequested: row => window.requestOfflineRecord(row)
+                    onDisableChannelChatRequested: row => window.requestDisableChannelChat(row)
                     onRemovalRequested: row => {
                         removalDialog.login = row.login
                         removalDialog.message = qsTr("Убрать %1 из списка стримеров? Сохранённые записи останутся в папке.").arg(row.displayName || row.login)
@@ -812,6 +834,22 @@ ApplicationWindow {
         title: qsTr("Выход из Stream & Chat Recorder")
         actionText: qsTr("Подтвердить выход")
         onAccepted: backend.confirmExit()
+    }
+
+    ConfirmationDialog {
+        id: disableChatDialog
+        objectName: "disableChatDialog"
+        property string mode: "global"
+        property string login: ""
+        title: qsTr("Отключить запись чата?")
+        actionText: qsTr("Отключить чат")
+        danger: true
+        onAccepted: {
+            if (mode === "global")
+                backend.setPreference("record_chat", false)
+            else if (login)
+                backend.setChannelChatEnabled(login, false)
+        }
     }
 
     AppDialog {

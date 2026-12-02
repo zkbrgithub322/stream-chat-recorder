@@ -12,6 +12,7 @@ Item {
     signal removalRequested(var entry)
     signal logRequested(string login)
     signal offlineRecordRequested(var entry)
+    signal disableChannelChatRequested(var entry)
 
     readonly property string stage: entry.stage || "idle"
     readonly property bool compact: width < 565
@@ -121,7 +122,9 @@ Item {
                     id: channelName
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
-                    width: Math.max(0, Math.min(implicitWidth, parent.width - statePill.width - (pinBadge.visible ? pinBadge.width + 6 : 0) - 9))
+                    width: Math.max(0, Math.min(implicitWidth, parent.width - statePill.width
+                        - (pinBadge.visible ? pinBadge.width + 6 : 0)
+                        - (autoRecordBadge.visible ? autoRecordBadge.width + 6 : 0) - 9))
                     text: card.entry.displayName || card.entry.login || ""
                     textFormat: Text.PlainText
                     font.family: Theme.bodyFont
@@ -193,9 +196,43 @@ Item {
                     }
                 }
 
+                Rectangle {
+                    id: autoRecordBadge
+                    objectName: "autoRecordBadge"
+                    visible: !!card.entry.autoRecord
+                    anchors.left: pinBadge.visible ? pinBadge.right : channelName.right
+                    anchors.leftMargin: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: autoRecordBadgeLabel.implicitWidth + 10
+                    height: 18
+                    radius: 4
+                    color: Theme.accentSoft
+                    border.color: Theme.strongBorder
+                    border.width: 1
+
+                    Label {
+                        id: autoRecordBadgeLabel
+                        anchors.centerIn: parent
+                        text: qsTr("Авто")
+                        textFormat: Text.PlainText
+                        color: Theme.accent
+                        font.family: Theme.bodyFont
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                    }
+
+                    HoverHandler { id: autoRecordHover }
+                    ToolTip {
+                        text: qsTr("Автозапись включена: запись начнётся автоматически при старте эфира")
+                        visible: autoRecordHover.hovered
+                        width: Math.min(340, implicitWidth, card.width - 14)
+                        delay: 300
+                    }
+                }
+
                 StatusPill {
                     id: statePill
-                    anchors.left: pinBadge.visible ? pinBadge.right : channelName.right
+                    anchors.left: autoRecordBadge.visible ? autoRecordBadge.right : (pinBadge.visible ? pinBadge.right : channelName.right)
                     anchors.leftMargin: 9
                     anchors.verticalCenter: parent.verticalCenter
                     label: card.stateLabel
@@ -336,7 +373,7 @@ Item {
                         id: menu
                         objectName: "channelActionsMenu"
                         parent: moreButton
-                        width: 214
+                        width: 226
                         height: Math.min(implicitHeight, Overlay.overlay ? Overlay.overlay.height - 8 : implicitHeight)
                         margins: 4
                         padding: 5
@@ -357,6 +394,11 @@ Item {
                             onTriggered: backend.togglePinChannel(card.entry.login)
                         }
                         AppMenuItem {
+                            objectName: "autoRecordMenuItem"
+                            text: card.entry.autoRecord ? qsTr("Отключить автозапись") : qsTr("Автозапись эфиров")
+                            onTriggered: backend.toggleChannelAutoRecord(card.entry.login)
+                        }
+                        AppMenuItem {
                             text: qsTr("Ждать начала эфира")
                             visible: !card.entry.active && card.entry.isLive
                             height: visible ? implicitHeight : 0
@@ -365,7 +407,12 @@ Item {
                         AppMenuItem {
                             objectName: "chatToggleMenuItem"
                             text: card.entry.recordChat !== false ? qsTr("Отключить запись чата") : qsTr("Включить запись чата")
-                            onTriggered: backend.toggleChannelChat(card.entry.login)
+                            onTriggered: {
+                                if (card.entry.recordChat !== false)
+                                    card.disableChannelChatRequested(card.entry)
+                                else
+                                    backend.toggleChannelChat(card.entry.login)
+                            }
                         }
                         AppMenuItem {
                             text: qsTr("Открыть папку")

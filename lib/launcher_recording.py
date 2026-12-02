@@ -67,6 +67,11 @@ class RecordingState:
     reconnect_until: float | None = None
     network_attempt: str = ""
     direct: bool = False
+    started_from_wait: bool = False
+    auto_started: bool = False
+    stream_id: str | None = None
+    recording_notified: bool = False
+    processing_notified: bool = False
     video: tuple | None = None
     chat: tuple = ("unknown", 0, "unknown")
     log: deque = field(default_factory=lambda: deque(maxlen=600))

@@ -28,11 +28,13 @@ AppDialog {
 
             ActionButton {
                 id: cancel
+                objectName: "confirmationCancelButton"
                 text: qsTr("Отмена")
                 onClicked: dialog.reject()
             }
 
             ActionButton {
+                objectName: "confirmationAcceptButton"
                 primary: !dialog.danger
                 destructive: dialog.danger
                 text: dialog.actionText

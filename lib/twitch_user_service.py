@@ -187,6 +187,32 @@ def is_streamer_pinned(login: str) -> bool:
     return False
 
 
+def set_streamer_auto_record(login: str, enabled: bool) -> bool:
+    clean = login.strip().lower()
+    with _history_lock:
+        hist_file, streamers = _history_for_update()
+        found = False
+        for entry in streamers:
+            if entry["login"].lower() == clean:
+                found = True
+                if enabled:
+                    entry["auto_record"] = True
+                else:
+                    entry.pop("auto_record", None)
+                break
+        if found:
+            _write_streamer_history(hist_file, streamers)
+        return found
+
+
+def is_streamer_auto_record(login: str) -> bool:
+    clean = login.strip().lower()
+    for s in load_streamer_history():
+        if s["login"].lower() == clean:
+            return bool(s.get("auto_record"))
+    return False
+
+
 def get_streamer_download_dir(login: str) -> str:
     streamers = load_streamer_history()
     clean = login.strip().lower()

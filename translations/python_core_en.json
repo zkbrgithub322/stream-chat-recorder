@@ -42,6 +42,9 @@
   "Предпочтительное разрешение эфира.": "Preferred live video resolution.",
   "Сохранить запись в папку DIR.": "Save this recording to DIR.",
   "Дождаться начала эфира.": "Wait for the channel to go live.",
+  "Удалить исходное видео без чата после успешного сведения.": "Delete the original video without chat after successful compositing.",
+  "Удалить логи и остаточные файлы из папки записи.": "Delete logs and leftover files from the recording folder.",
   "Для параметров записи укажите --record CHANNEL.": "Recording options require --record CHANNEL.",
-  "Ошибка записи: {error}": "Recording failed: {error}"
+  "Ошибка записи: {error}": "Recording failed: {error}",
+  "Исходное видео без чата удалено: {filename}": "Deleted original video without chat: {filename}"
 }

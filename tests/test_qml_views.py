@@ -244,7 +244,7 @@ class QuickViewsTests(unittest.TestCase):
                             releases = launcher.releaseNotes
                             current = [entry["version"] for entry in releases if entry["current"]]
                             self.assertEqual(current, [f"v{launcher.version}"])
-                            self.assertEqual(len(releases), 1)
+                            self.assertEqual(len(releases), 2)
 
                             view = dialog.findChild(QObject, "releaseTimeline")
                             self.assertIsNotNone(view)
@@ -259,9 +259,10 @@ class QuickViewsTests(unittest.TestCase):
                                     displayed_titles.add(label)
                                 items.extend(item.childItems())
                             self.assertEqual(displayed_titles, expected_titles)
-                            self.assertLessEqual(flick.property("contentHeight"), flick.height())
+                            self.assertGreater(flick.property("contentHeight"), flick.height())
                             self.assertLessEqual(flick.property("contentWidth"), flick.width())
-                            self.assertEqual(flick.property("contentY"), 0)
+                            flick.setProperty("contentY", flick.property("contentHeight") - flick.height())
+                            self.assertGreater(flick.property("contentY"), 0)
 
                             QTest.keyClick(window, Qt.Key.Key_Escape)
                             self.assertTrue(_wait_until(lambda: not dialog.property("visible")))

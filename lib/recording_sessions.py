@@ -185,6 +185,25 @@ def _media_open(path):
     return False
 
 
+def _verified_combined_outputs(recovery):
+    if not isinstance(recovery, dict) or not isinstance(recovery.get("parts"), list):
+        return []
+    return [
+        item["output_path"] for item in recovery["parts"]
+        if isinstance(item, dict) and item.get("status") == "success"
+        and _absolute_path(item.get("output_path")) and _nonempty_file(item.get("output_path"))
+    ]
+
+
+def _segment_recovery(segment, media_path, results):
+    if not results:
+        return None
+    for candidate in (media_path, *_segment_candidates(segment)):
+        if candidate and (hit := results.get(_path_key(candidate))):
+            return hit
+    return None
+
+
 def _classification(data, media, chat, recovery, lease_state, conflict, candidate_parts):
     if lease_state in {"busy", "unknown"}:
         return ("retry" if recovery and recovery["status"] == "retry" else "active",
@@ -203,6 +222,13 @@ def _classification(data, media, chat, recovery, lease_state, conflict, candidat
     if status == "offline" and not media:
         return "offline", tr("Эфир не шёл. Запись не началась.")
     if not media:
+        combined = _verified_combined_outputs(recovery)
+        if combined and status in ("completed", "stopped", "incomplete", "failed"):
+            auto_deleted = any(isinstance(item, dict) and item.get("source_deleted")
+                               for item in (recovery or {}).get("parts", []))
+            reason = (tr("Исходное видео без чата удалено после сведения; повторная обработка недоступна.")
+                      if auto_deleted else tr("Исходное видео отсутствует; доступно видео с чатом."))
+            return ("completed" if status in ("completed", "stopped") else "incomplete"), reason
         return "error", tr("Части записи отсутствуют или пусты.")
     if not chat:
         if status in ("completed", "stopped"):
@@ -234,11 +260,12 @@ def _row(session_id, entry, owners):
     state, reason = _classification(data, media, chat, recovery, _lease_state(path),
                                     _ownership_conflict(session_id, data, owners),
                                     (candidate for segment in data["segments"] for candidate in _segment_candidates(segment)))
-    results = {item["media_path"]: item for item in recovery["parts"]
+    results = {_path_key(item["media_path"]): item for item in recovery["parts"]
                if isinstance(item, dict) and isinstance(item.get("media_path"), str)} if recovery else {}
     row.update({key: data.get(key) for key in ("channel", "created_wall_time", "ended_wall_time", "output_path", "status")})
     row.update(segments=[dict(segment, media_path=media_path, available=media_path is not None,
-                              recovery=results.get(media_path)) for segment, media_path in parts],
+                              recovery=_segment_recovery(segment, media_path, results))
+                         for segment, media_path in parts],
                media_paths=media, chat_paths=chat, recovery=recovery, state=state,
                can_retry=reason is None, block_reason=reason)
     return row

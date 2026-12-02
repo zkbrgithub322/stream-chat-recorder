@@ -57,11 +57,14 @@ def load_gui_settings(*, strict=False) -> dict:
         "direct_recording": False,
         "recording_quality": DEFAULT_RECORDING_QUALITY,
         "live_notifications": True,
+        "process_notifications": True,
         "live_sound": True,
         "hide_to_tray": True,
         "default_priority": "Normal",
         "pin_streamers": False,
         "pin_prompt_dismissed": False,
+        "delete_source_after_chat": False,
+        "cleanup_recording_artifacts": False,
     }
     p = get_gui_config_path()
     try:

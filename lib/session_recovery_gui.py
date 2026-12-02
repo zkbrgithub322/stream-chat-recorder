@@ -65,9 +65,11 @@ def _format_details(row, state_label):
         lines.extend(("", str(row["block_reason"])))
     lines.extend(("", tr("Части записи")))
     for index, segment in enumerate(row.get("segments", ()), 1):
+        attempt = segment.get("recovery") or {}
         status = _state_label(segment.get("status"))
         if segment.get("available") is False:
-            status += tr(" · файл недоступен")
+            status += (tr(" · исходник удалён после сведения")
+                       if attempt.get("source_deleted") else tr(" · файл недоступен"))
         lines.append(f"{index}. {segment.get('media_path') or segment.get('path') or '—'}")
         result = segment.get("returncode")
         if result not in (None, 0):
@@ -76,7 +78,6 @@ def _format_details(row, state_label):
         if reason and reason != segment.get("status"):
             status += f" · {_state_label(reason)}"
         lines.append(f"    {status}")
-        attempt = segment.get("recovery") or {}
         if attempt.get("status"):
             lines.append(tr('    Обработка  {0}').format(_state_label(attempt['status'])))
         if attempt.get("output_path"):
@@ -105,4 +106,5 @@ def present_session(row, *, processing=False):
         "can_retry": bool(row.get("can_retry") and not processing),
         "canOpen": bool(file),
         "output_path": file,
+        "block_reason": row.get("block_reason") or "",
     }

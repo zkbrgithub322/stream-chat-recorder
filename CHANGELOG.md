@@ -1,5 +1,10 @@
 # Release notes
 
+## [v1.1.0] — 2026-12-02
+
+- Added per-channel auto-recording when monitored streamers go live, plus a confirmation prompt before disabling chat capture.
+- Added optional cleanup to remove verified source videos or recording-folder logs and temp files, along with recording and processing status notifications.
+
 ## [v1.0.0] — 2026-12-01
 
 - Record live Twitch streams with optional chat, saved channels and configurable video quality.
