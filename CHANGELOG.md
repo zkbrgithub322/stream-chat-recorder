@@ -1,5 +1,9 @@
 # Release notes
 
+## [v1.1.3] — 2026-12-03
+
+- Fixed menu icons disappearing after closing and reopening the channel actions or Sessions cleanup menu.
+
 ## [v1.1.2] — 2026-12-03
 
 - Added minimalist color-coded icons to every action in the channel menu and the Sessions cleanup menu so items are easier to scan at a glance.

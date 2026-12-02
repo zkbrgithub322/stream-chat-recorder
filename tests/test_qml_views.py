@@ -245,7 +245,7 @@ class QuickViewsTests(unittest.TestCase):
                             releases = launcher.releaseNotes
                             current = [entry["version"] for entry in releases if entry["current"]]
                             self.assertEqual(current, [f"v{launcher.version}"])
-                            self.assertEqual(len(releases), 4)
+                            self.assertEqual(len(releases), 5)
 
                             view = dialog.findChild(QObject, "releaseTimeline")
                             self.assertIsNotNone(view)
@@ -708,6 +708,9 @@ class QuickViewsTests(unittest.TestCase):
                     colors.add(color.name().lower())
                     icon_item = item.findChild(QObject, "menuItemIcon")
                     self.assertIsNotNone(icon_item, icon_name)
+                    self.assertTrue(icon_item.property("source").toString().startswith("data:image/svg+xml;utf8,"), icon_name)
+                    self.assertEqual(icon_item.property("paintedWidth"), 16, icon_name)
+                    self.assertEqual(icon_item.property("paintedHeight"), 16, icon_name)
                     self.assertEqual(icon_item.property("width"), 16)
                     self.assertEqual(icon_item.property("height"), 16)
                     label_item = item.findChild(QObject, "menuItemLabel")
@@ -715,6 +718,23 @@ class QuickViewsTests(unittest.TestCase):
                     self.assertFalse(label_item.property("truncated"), label_item.property("text"))
                 self.assertEqual(len(colors), expected_count)
                 return items
+
+            def count_popup_colored_pixels(menu_obj):
+                QTest.qWait(40)
+                qt.processEvents()
+                bg = menu_obj.property("background")
+                origin = bg.mapToScene(QPointF(0, 0))
+                qimg = window.grabWindow()
+                x0 = max(0, int(origin.x()))
+                y0 = max(0, int(origin.y()))
+                x1 = min(qimg.width(), x0 + max(1, int(bg.width())))
+                y1 = min(qimg.height(), y0 + max(1, int(bg.height())))
+                return sum(
+                    1
+                    for y in range(y0, y1)
+                    for x in range(x0, x1)
+                    if (px := qimg.pixelColor(x, y)).saturation() > 100 and px.value() > 120
+                )
 
             try:
                 qt.processEvents()
@@ -744,6 +764,18 @@ class QuickViewsTests(unittest.TestCase):
                 self.assertEqual(auto_item.property("iconName"), "auto-record-off")
                 self.assertEqual(chat_item.property("iconName"), "chat")
 
+                channel_pixels = [count_popup_colored_pixels(menu)]
+                self.assertGreater(channel_pixels[0], 0)
+                for _ in range(2):
+                    self.assertTrue(QMetaObject.invokeMethod(menu, "close"))
+                    self.assertTrue(_wait_until(lambda: not menu.property("visible")))
+                    QTest.mouseClick(window, Qt.MouseButton.LeftButton, pos=more_point)
+                    self.assertTrue(_wait_until(lambda: menu.property("opened")))
+                    qt.processEvents()
+                    verify_menu_items(menu, 10)
+                    channel_pixels.append(count_popup_colored_pixels(menu))
+                self.assertEqual(channel_pixels, [channel_pixels[0]] * 3)
+
                 self.assertTrue(QMetaObject.invokeMethod(menu, "close"))
                 self.assertTrue(_wait_until(lambda: not menu.property("visible")))
 
@@ -763,6 +795,16 @@ class QuickViewsTests(unittest.TestCase):
                 cleanup_items = verify_menu_items(cleanup_menu, 4)
                 self.assertEqual([item.property("iconName") for item in cleanup_items],
                                  ["list-remove", "trash", "list-clear", "trash-all"])
+                cleanup_px1 = count_popup_colored_pixels(cleanup_menu)
+                self.assertGreater(cleanup_px1, 0)
+
+                self.assertTrue(QMetaObject.invokeMethod(cleanup_menu, "close"))
+                self.assertTrue(_wait_until(lambda: not cleanup_menu.property("visible")))
+                self.assertTrue(QMetaObject.invokeMethod(cleanup_button, "clicked"))
+                self.assertTrue(_wait_until(lambda: cleanup_menu.property("opened")))
+                qt.processEvents()
+                verify_menu_items(cleanup_menu, 4)
+                self.assertEqual(count_popup_colored_pixels(cleanup_menu), cleanup_px1)
 
                 self.assertTrue(QMetaObject.invokeMethod(cleanup_menu, "close"))
                 self.assertTrue(QMetaObject.invokeMethod(sessions_dialog, "close"))
