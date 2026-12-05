@@ -289,6 +289,13 @@ class LauncherAutomationNotificationsAndConfirmTests(unittest.TestCase):
         self.stack.enter_context(patch.object(qt_launcher, "automatic_tools_enabled", return_value=True))
         self.stack.enter_context(patch.object(qt_launcher, "find_external_tool", return_value="tool.exe"))
         self.stack.enter_context(patch.object(qt_launcher, "WindowsTray"))
+        self.stack.enter_context(
+            patch.object(
+                qt_launcher.Launcher,
+                "_spawn",
+                side_effect=AssertionError("unexpected subprocess spawn in GUI unit test"),
+            )
+        )
 
     def _make_launcher(self):
         launcher = qt_launcher.Launcher(Path(__file__).resolve().parents[1], auto_refresh=False)
@@ -362,10 +369,13 @@ class LauncherAutomationNotificationsAndConfirmTests(unittest.TestCase):
             )
             spawn.assert_called_once()
 
-        # Persisted per-channel auto_record toggle
-        self.assertTrue(twitch_user_service.is_streamer_auto_record("bob"))
-        launcher.toggleChannelAutoRecord("alice")
-        self.assertTrue(twitch_user_service.is_streamer_auto_record("alice"))
+            # Persisted per-channel auto_record toggle
+            spawn.reset_mock()
+            self.assertTrue(twitch_user_service.is_streamer_auto_record("bob"))
+            launcher.toggleChannelAutoRecord("alice")
+            self.assertTrue(twitch_user_service.is_streamer_auto_record("alice"))
+            spawn.assert_called_once()
+            self.assertIn("alice", spawn.call_args.args[0])
 
     def test_process_notifications_routing_and_sound_policy(self):
         launcher = self._make_launcher()
