@@ -37,13 +37,13 @@ from lib.chat_position_gui import (
     load_all_chat_positions, set_streamer_chat_enabled, streamer_chat_preference,
     toggle_streamer_chat_enabled,
 )
-from lib.launcher_recording import ANSI, CAPTURE_STAGES, RecordingState
+from lib.launcher_recording import ANSI, CAPTURE_STAGES, RecordingState, RecoveryState
 from lib.live_alerts import LiveAlertTracker
 from lib.qt_window_fit import WorkAreaFit
 from lib.recording_quality import DEFAULT_RECORDING_QUALITY, RECORDING_QUALITIES
 from lib.recording_session_cleanup import execute_session_cleanup, plan_session_cleanup
 from lib.release_notes import parse_release_notes
-from lib.session_recovery_gui import present_session
+from lib.session_recovery_gui import apply_recovery_progress, present_session
 from lib.tool_setup import ensure_tools
 from lib.windows_gui_instance import WindowsGuiInstance
 from lib.windows_tray import WindowsTray, set_windows_app_identity
@@ -233,6 +233,7 @@ class Launcher(QObject):
     refreshingChanged = Signal()
     sessionsChanged = Signal()
     sessionsBusyChanged = Signal()
+    activeRecoveriesChanged = Signal()
     sessionCleanupPreviewChanged = Signal()
     sessionCleanupBusyChanged = Signal()
     logChanged = Signal()
@@ -262,6 +263,7 @@ class Launcher(QObject):
     refreshing = Property(bool, attrgetter("_refreshing"), notify=refreshingChanged)
     sessions = Property("QVariantList", attrgetter("_session_rows"), notify=sessionsChanged)
     sessionsBusy = Property(bool, attrgetter("_sessions_busy"), notify=sessionsBusyChanged)
+    activeRecoveries = Property("QVariantList", attrgetter("_active_recoveries"), notify=activeRecoveriesChanged)
     sessionCleanupPreview = Property("QVariantMap", attrgetter("_session_cleanup_preview"), notify=sessionCleanupPreviewChanged)
     sessionCleanupBusy = Property(bool, attrgetter("_session_cleanup_busy"), notify=sessionCleanupBusyChanged)
     logText = Property(str, attrgetter("_log_text"), notify=logChanged)
@@ -325,6 +327,7 @@ class Launcher(QObject):
         self._records = {}
         self._record_jobs = {}
         self._recovery_jobs = {}
+        self._active_recoveries = []
         self._alerts = LiveAlertTracker()
         self._auto_record_suppressed = {}
         self._auto_record_missing_tools_notified = False
@@ -334,6 +337,8 @@ class Launcher(QObject):
         self._session_rows = []
         self._sessions_busy = False
         self._sessions_visible = False
+        self._sessions_dirty = False
+        self._recoveries_dirty = False
         self._session_cleanup_preview = {}
         self._session_cleanup_busy = False
         self._session_cleanup_token = ""
@@ -386,6 +391,12 @@ class Launcher(QObject):
         if self._channels_dirty:
             self._channels_dirty = False
             self._publish_channels()
+        if self._sessions_dirty:
+            self._sessions_dirty = False
+            self._sync_session_rows()
+        if self._recoveries_dirty:
+            self._recoveries_dirty = False
+            self._publish_recoveries()
         if self._log_dirty:
             self._log_dirty = False
             self._emit_log_changed()
@@ -500,10 +511,28 @@ class Launcher(QObject):
                 cached = Path(channels.get_cached_avatar_path(login))
                 avatar = QUrl.fromLocalFile(str(cached)).toString() if cached.is_file() else ""
                 self._avatars[login] = avatar
-            badge, detail = display_state.presentation() if display_state else (
-                tr("В эфире") if online else tr("Офлайн") if offline else tr("Статус неизвестен"),
-                _format_last_recorded(saved.get("last_recorded") or ""),
-            )
+            recovery = None if (state and state.active) else self._recovery_for_channel(login)
+            if recovery is not None:
+                snap = recovery.snapshot()
+                card_stage = snap["stage"]
+                badge = snap["stageLabel"]
+                detail = tr("Повторная обработка · {0}").format(snap["stageDetail"])
+                card_progress = snap["progress"]
+                card_progress_text = snap["progressText"]
+                recovering = True
+                recovery_indeterminate = snap["indeterminate"]
+                recovery_session_id = snap["session_id"]
+            else:
+                card_stage = display_state.stage if display_state else "idle"
+                badge, detail = display_state.presentation() if display_state else (
+                    tr("В эфире") if online else tr("Офлайн") if offline else tr("Статус неизвестен"),
+                    _format_last_recorded(saved.get("last_recorded") or ""),
+                )
+                card_progress = state.progress if state and state.active else -1.0
+                card_progress_text = f"{round(card_progress, 1):.1f}%" if card_progress >= 0 else ""
+                recovering = False
+                recovery_indeterminate = False
+                recovery_session_id = ""
             record_chat = streamer_chat_preference(self._chat_positions, login)
             rows.append({
                 "login": login,
@@ -515,12 +544,16 @@ class Launcher(QObject):
                 "title": info.get("title") or "",
                 "game": info.get("game") or "",
                 "folder": folder,
-                "stage": display_state.stage if display_state else "idle",
+                "stage": card_stage,
                 "badge": badge,
                 "detail": detail,
                 "telemetry": state.telemetry() if state and state.active else "",
-                "progress": state.progress if state and state.active else -1.0,
+                "progress": card_progress,
+                "progressText": card_progress_text,
                 "active": bool(state and state.active),
+                "recovering": recovering,
+                "recoveryIndeterminate": recovery_indeterminate,
+                "recoverySessionId": recovery_session_id,
                 "hasMedia": bool(state and state.has_media),
                 "savedFile": state.saved_file if state else "",
                 "hasLog": bool(state),
@@ -531,8 +564,8 @@ class Launcher(QObject):
             })
         pin_enabled = bool(self._settings.get("pin_streamers"))
         rows.sort(key=lambda row: (0 if (pin_enabled and row["pinned"]) else 1,
-                                   0 if row["active"] else 1 if row["isLive"] else 2,
-                                   -row["viewers"] if not row["active"] and row["isLive"] else 0))
+                                   0 if (row["active"] or row["recovering"]) else 1 if row["isLive"] else 2,
+                                   -row["viewers"] if not (row["active"] or row["recovering"]) and row["isLive"] else 0))
         self.model.update(rows)
         summary = ""
         if self._history:
@@ -1055,9 +1088,58 @@ class Launcher(QObject):
             self._session_rows = rows
             self.sessionsChanged.emit()
 
+    def _recovery_snapshot(self, session_id):
+        job = self._recovery_jobs.get(session_id)
+        return job.snapshot() if isinstance(job, RecoveryState) else None
+
+    def _recovery_for_channel(self, login):
+        for job in self._recovery_jobs.values():
+            if isinstance(job, RecoveryState) and job.channel == login:
+                return job
+        return None
+
+    def _sync_session_rows(self):
+        updated = [self._session_row(item) for item in self._session_rows]
+        if updated != self._session_rows:
+            self._session_rows = updated
+            self.sessionsChanged.emit()
+
+    def _publish_recoveries(self):
+        rows = []
+        for sid, job in self._recovery_jobs.items():
+            if isinstance(job, RecoveryState):
+                snap = job.snapshot()
+                if job.channel and job.channel in self._history:
+                    snap["displayName"] = self._display_name(job.channel)
+                else:
+                    snap["displayName"] = job.display_channel or sid[:8]
+                rows.append(snap)
+            else:
+                row = self._session_by_id(sid)
+                label = (row or {}).get("channel") or sid[:8]
+                rows.append({
+                    "session_id": sid,
+                    "channel": label.lower() if isinstance(label, str) else "",
+                    "displayChannel": label,
+                    "displayName": label,
+                    "stage": "preparing",
+                    "stageLabel": tr("Обработка"),
+                    "stageDetail": tr("Идёт повторная обработка сессии"),
+                    "partLabel": "",
+                    "partIndex": 0,
+                    "partTotal": 0,
+                    "partName": "",
+                    "progress": -1.0,
+                    "progressText": "",
+                    "indeterminate": True,
+                })
+        if rows != self._active_recoveries:
+            self._active_recoveries = rows
+            self.activeRecoveriesChanged.emit()
+
     def _session_row(self, row):
         if row["session_id"] in self._recovery_jobs:
-            return dict(row, state="processing", stateLabel=tr("Обработка"), can_retry=False)
+            return apply_recovery_progress(row, self._recovery_snapshot(row["session_id"]))
         return row
 
     def _session_by_id(self, session_id):
@@ -1151,6 +1233,56 @@ class Launcher(QObject):
         self._notify(message)
         self.refreshSessions()
 
+    def _update_recovery(self, session_id, job, lines):
+        if self._recovery_jobs.get(session_id) is not job:
+            return
+        before = job.snapshot()
+        for line in lines:
+            job.consume(line)
+        if job.snapshot() != before:
+            self._sessions_dirty = True
+            self._recoveries_dirty = True
+            if job.channel in self._history and job.channel not in self._record_jobs:
+                self._channels_dirty = True
+
+    def _finish_recovery(self, session_id, job, code):
+        if self._recovery_jobs.get(session_id) is not job:
+            return
+        self._recovery_jobs.pop(session_id, None)
+        if code:
+            self._scan_tool_setup()
+        last_line = job.error_tail[-1] if job.error_tail else ""
+        self._notify(
+            tr('Ошибка повторной обработки. {0}').format(last_line) if code
+            else tr("Повторная обработка завершена.")
+        )
+        if not self._closing:
+            channel = job.display_channel or session_id
+            if code:
+                self._send_notification(
+                    tr('{0} · Ошибка обработки').format(channel),
+                    last_line or tr("Повторная обработка завершилась с ошибкой."),
+                    category="process",
+                    sound=True,
+                )
+            else:
+                self._send_notification(
+                    tr('{0} · Обработка завершена').format(channel),
+                    tr("Повторная обработка завершена."),
+                    category="process",
+                    sound=True,
+                )
+        if code == 0 and job.channel:
+            rec = self._records.get(job.channel)
+            if rec is not None and not rec.active and rec.session_id == session_id and rec.stage in {"incomplete", "error"}:
+                rec.transition("ended", has_media=True)
+                rec.detail = tr("Повторная обработка завершена")
+        self._recoveries_dirty = False
+        self._publish_recoveries()
+        if job.channel in self._history:
+            self._publish_channels()
+        self.refreshSessions()
+
     @Slot(str)
     def processSession(self, session_id):
         if self._closing or self._session_cleanup_busy or session_id in self._recovery_jobs:
@@ -1164,43 +1296,30 @@ class Launcher(QObject):
             return
         if not self._tools_available_for(CHAT_RENDERING_TOOLS):
             return
-        result = []
-        def collect(lines):
-            result.extend(ANSI.sub("", line).strip()[-350:] for line in lines[-3:])
-            del result[:-3]
-        def finish(code):
-            self._recovery_jobs.pop(session_id, None)
-            if code:
-                self._scan_tool_setup()
-            self._notify(tr('Ошибка повторной обработки. {0}').format(result[-1] if result else '') if code
-                         else tr("Повторная обработка завершена."))
-            if not self._closing:
-                channel = row.get("channel") or session_id
-                if code:
-                    self._send_notification(
-                        tr('{0} · Ошибка обработки').format(channel),
-                        result[-1] if result else tr("Повторная обработка завершилась с ошибкой."),
-                        category="process",
-                        sound=True,
-                    )
-                else:
-                    self._send_notification(
-                        tr('{0} · Обработка завершена').format(channel),
-                        tr("Повторная обработка завершена."),
-                        category="process",
-                        sound=True,
-                    )
-            self.refreshSessions()
+        raw_channel = str(row.get("channel") or "").strip()
+        login = raw_channel.lower() if LOGIN.fullmatch(raw_channel.lower()) else ""
+        job = RecoveryState(
+            session_id=session_id,
+            channel=login,
+            display_channel=raw_channel or session_id[:8],
+        )
         try:
             env = dict(os.environ, STREAMCHATRECORDER_NO_WINDOW="1", PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
             env[TOOL_DOWNLOADS_ENV] = "0"
-            self._spawn(self._cli_command() + ["--process-session-id", session_id], env, collect, finish)
+            self._spawn(
+                self._cli_command() + ["--process-session-id", session_id],
+                env,
+                lambda lines: self._update_recovery(session_id, job, lines),
+                lambda code: self._finish_recovery(session_id, job, code),
+            )
         except (OSError, RuntimeError) as error:
             self._notify(tr('Не удалось запустить обработку. {0}').format(error))
             return
-        self._recovery_jobs[session_id] = True
-        self._session_rows = [self._session_row(item) for item in self._session_rows]
-        self.sessionsChanged.emit()
+        self._recovery_jobs[session_id] = job
+        self._sync_session_rows()
+        self._publish_recoveries()
+        if job.channel in self._history and job.channel not in self._record_jobs:
+            self._publish_channels()
         self._notify(tr("Повторная обработка запущена."))
 
     @Slot(str, bool)

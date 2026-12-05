@@ -270,9 +270,22 @@ AppDialog {
                                 text: rowButton.modelData.stateLabel || "—"
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
-                                color: rowButton.modelData.state === "error" ? Theme.live : Theme.muted
+                                color: rowButton.modelData.state === "processing" ? Theme.accent
+                                     : rowButton.modelData.state === "error" ? Theme.live : Theme.muted
                                 font.family: Theme.bodyFont
                                 font.pixelSize: 12
+                            }
+
+                            StageProgressBar {
+                                width: parent.width
+                                visible: rowButton.modelData.state === "processing"
+                                barHeight: 4
+                                value: typeof rowButton.modelData.progress === "number" ? rowButton.modelData.progress : -1
+                                percentText: rowButton.modelData.progressText || ""
+                                labelPixelSize: 11
+                                labelMinWidth: 40
+                                labelObjectName: "sessionRowPercentLabel"
+                                animate: dialog.opened
                             }
                         }
                     }
@@ -301,29 +314,112 @@ AppDialog {
                 border.color: Theme.border
                 clip: true
 
-                ScrollView {
-                    id: detailsView
-                    objectName: "sessionDetails"
+                ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: 2
-                    clip: true
-                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    spacing: 0
 
-                    TextArea {
-                        text: dialog.selectedRow ? dialog.selectedRow.details || "" : qsTr("Здесь появятся сведения о сессии.")
-                        textFormat: TextEdit.PlainText
-                        readOnly: true
-                        selectByMouse: true
-                        wrapMode: TextEdit.WrapAnywhere
-                        color: dialog.selectedRow ? Theme.text : Theme.subtle
-                        selectionColor: Theme.accentFill
-                        selectedTextColor: Theme.text
-                        padding: 12
-                        rightPadding: 21
-                        font.family: Theme.bodyFont
-                        font.pixelSize: 13
-                        background: Item {}
-                        Accessible.name: qsTr("Сведения о выбранной сессии")
+                    Rectangle {
+                        id: recoveryProgressCard
+                        objectName: "sessionRecoveryProgressCard"
+                        Layout.fillWidth: true
+                        visible: dialog.selectedRow !== null && dialog.selectedRow.state === "processing"
+                        color: Theme.accentSoft
+                        implicitHeight: recoveryCardLayout.implicitHeight + (dialog.compact ? 14 : 20)
+
+                        ColumnLayout {
+                            id: recoveryCardLayout
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            anchors.topMargin: dialog.compact ? 7 : 10
+                            anchors.bottomMargin: dialog.compact ? 7 : 10
+                            spacing: 6
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                StatusPill {
+                                    objectName: "sessionRecoveryStagePill"
+                                    label: dialog.selectedRow ? (dialog.selectedRow.stateLabel || qsTr("Обработка")) : ""
+                                    ink: Theme.accent
+                                    fill: Theme.raised
+                                }
+
+                                Label {
+                                    objectName: "sessionRecoveryPartLabel"
+                                    visible: !!(dialog.selectedRow && dialog.selectedRow.partLabel)
+                                    text: dialog.selectedRow ? (dialog.selectedRow.partLabel || "") : ""
+                                    textFormat: Text.PlainText
+                                    color: Theme.muted
+                                    font.family: Theme.bodyFont
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                }
+
+                                Item { Layout.fillWidth: true }
+                            }
+
+                            Label {
+                                objectName: "sessionRecoveryDetailLabel"
+                                Layout.fillWidth: true
+                                visible: text.length > 0
+                                text: dialog.selectedRow ? (dialog.selectedRow.stageDetail || "") : ""
+                                textFormat: Text.PlainText
+                                color: Theme.text
+                                font.family: Theme.bodyFont
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+
+                                HoverHandler { id: recoveryDetailHover }
+                                ToolTip.text: text
+                                ToolTip.visible: recoveryDetailHover.hovered && truncated
+                            }
+
+                            StageProgressBar {
+                                Layout.fillWidth: true
+                                barHeight: 6
+                                value: dialog.selectedRow && typeof dialog.selectedRow.progress === "number"
+                                       ? dialog.selectedRow.progress : -1
+                                percentText: dialog.selectedRow ? (dialog.selectedRow.progressText || "") : ""
+                                labelObjectName: "sessionRecoveryPercentLabel"
+                                animate: dialog.opened
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: 1
+                        visible: recoveryProgressCard.visible
+                        color: Theme.border
+                    }
+
+                    ScrollView {
+                        id: detailsView
+                        objectName: "sessionDetails"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.margins: 2
+                        clip: true
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                        TextArea {
+                            text: dialog.selectedRow ? dialog.selectedRow.details || "" : qsTr("Здесь появятся сведения о сессии.")
+                            textFormat: TextEdit.PlainText
+                            readOnly: true
+                            selectByMouse: true
+                            wrapMode: TextEdit.WrapAnywhere
+                            color: dialog.selectedRow ? Theme.text : Theme.subtle
+                            selectionColor: Theme.accentFill
+                            selectedTextColor: Theme.text
+                            padding: 12
+                            rightPadding: 21
+                            font.family: Theme.bodyFont
+                            font.pixelSize: 13
+                            background: Item {}
+                            Accessible.name: qsTr("Сведения о выбранной сессии")
+                        }
                     }
                 }
             }

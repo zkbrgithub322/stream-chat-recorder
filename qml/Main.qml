@@ -550,8 +550,23 @@ ApplicationWindow {
                 ActionButton {
                     compact: window.compactHeight
                     text: qsTr("Сессии")
-                    hint: qsTr("История записей · Ctrl+J")
+                    hint: (backend.activeRecoveries || []).length > 0
+                          ? qsTr("Идёт обработка сессий: %1 · Ctrl+J").arg(backend.activeRecoveries.length)
+                          : qsTr("История записей · Ctrl+J")
                     onClicked: sessionsDialog.open()
+
+                    Rectangle {
+                        objectName: "sessionsActiveDot"
+                        visible: (backend.activeRecoveries || []).length > 0
+                        width: 7
+                        height: 7
+                        radius: 3.5
+                        color: Theme.accent
+                        anchors.top: parent.top
+                        anchors.right: parent.right
+                        anchors.margins: 5
+                        Accessible.ignored: true
+                    }
                 }
             }
         }
@@ -645,6 +660,7 @@ ApplicationWindow {
                     property bool pooled: false
                     playPetals: hasPetals && !pooled && window.visible && window.visibility !== Window.Minimized
                         && y + height > channelList.contentY && y < channelList.contentY + channelList.height
+                    animateProgress: !pooled && window.visible && window.visibility !== Window.Minimized
                     ListView.onPooled: pooled = true
                     ListView.onReused: pooled = false
                     onLogRequested: login => window.openLog(login)
@@ -669,6 +685,126 @@ ApplicationWindow {
                 color: Theme.muted
                 font.family: Theme.bodyFont
                 font.pixelSize: 14
+            }
+        }
+
+        Rectangle {
+            id: activeRecoveryPanel
+            objectName: "activeRecoveryPanel"
+            Layout.fillWidth: true
+            visible: (backend.activeRecoveries || []).length > 0
+            color: Theme.surface
+            radius: 10
+            border.color: Theme.strongBorder
+            implicitHeight: activeRecoveryColumn.implicitHeight + (window.compactHeight ? 10 : 14)
+
+            ColumnLayout {
+                id: activeRecoveryColumn
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                anchors.topMargin: window.compactHeight ? 5 : 7
+                anchors.bottomMargin: window.compactHeight ? 5 : 7
+                spacing: 6
+
+                Repeater {
+                    model: backend.activeRecoveries || []
+
+                    delegate: Rectangle {
+                        id: recoveryRowItem
+                        objectName: "activeRecoveryRow"
+                        required property var modelData
+                        Layout.fillWidth: true
+                        implicitHeight: recoveryRowLayout.implicitHeight + (window.compactHeight ? 4 : 8)
+                        radius: 7
+                        color: recoveryRowMouse.containsMouse ? Theme.raised : "transparent"
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 3
+                            height: Math.max(12, parent.height - 8)
+                            radius: 1.5
+                            color: Theme.accent
+                        }
+
+                        MouseArea {
+                            id: recoveryRowMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                sessionsDialog.selectedId = recoveryRowItem.modelData.session_id
+                                sessionsDialog.open()
+                            }
+                        }
+
+                        RowLayout {
+                            id: recoveryRowLayout
+                            anchors.fill: parent
+                            anchors.leftMargin: 9
+                            anchors.rightMargin: 4
+                            spacing: 10
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                spacing: 2
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 7
+
+                                    Label {
+                                        text: recoveryRowItem.modelData.displayName || recoveryRowItem.modelData.displayChannel || "—"
+                                        textFormat: Text.PlainText
+                                        color: Theme.text
+                                        font.family: Theme.bodyFont
+                                        font.pixelSize: 13
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                        Layout.maximumWidth: 180
+                                    }
+
+                                    StatusPill {
+                                        objectName: "activeRecoveryStagePill"
+                                        label: recoveryRowItem.modelData.stageLabel || qsTr("Обработка")
+                                        ink: Theme.accent
+                                        fill: Theme.accentSoft
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+                                }
+
+                                Label {
+                                    objectName: "activeRecoveryDetailLabel"
+                                    Layout.fillWidth: true
+                                    visible: !window.compactHeight && text.length > 0
+                                    text: recoveryRowItem.modelData.stageDetail || ""
+                                    textFormat: Text.PlainText
+                                    color: Theme.muted
+                                    font.family: Theme.bodyFont
+                                    font.pixelSize: 12
+                                    elide: Text.ElideRight
+
+                                    HoverHandler { id: activeRecoveryDetailHover }
+                                    ToolTip.text: text
+                                    ToolTip.visible: activeRecoveryDetailHover.hovered && truncated
+                                }
+                            }
+
+                            StageProgressBar {
+                                Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
+                                barWidth: window.compactHeader ? 72 : 112
+                                barHeight: 6
+                                value: typeof recoveryRowItem.modelData.progress === "number" ? recoveryRowItem.modelData.progress : -1
+                                percentText: recoveryRowItem.modelData.progressText || ""
+                                labelObjectName: "activeRecoveryPercentLabel"
+                                animate: window.visible && window.visibility !== Window.Minimized
+                            }
+                        }
+                    }
+                }
             }
         }
 

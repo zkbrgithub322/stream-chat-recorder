@@ -8,6 +8,7 @@ Item {
 
     required property var entry
     property bool playPetals: false
+    property bool animateProgress: true
     signal stopRequested(var entry)
     signal removalRequested(var entry)
     signal logRequested(string login)
@@ -17,10 +18,10 @@ Item {
     readonly property string stage: entry.stage || "idle"
     readonly property bool compact: width < 565
     readonly property bool hasPetals: entry.login === "alinadef"
-    readonly property bool liveNow: entry.isLive && !entry.active && stage === "idle"
+    readonly property bool liveNow: entry.isLive && !entry.active && !entry.recovering && stage === "idle"
     readonly property color stageTone: Theme.stageTone(stage, liveNow)
-    readonly property bool showsProgress: typeof entry.progress === "number" && entry.progress >= 0
-    readonly property string information: entry.active || (stage !== "idle" && entry.detail)
+    readonly property bool showsProgress: (typeof entry.progress === "number" && entry.progress >= 0) || !!entry.recovering
+    readonly property string information: entry.active || entry.recovering || (stage !== "idle" && entry.detail)
                                             ? (entry.detail || "")
                                             : ([entry.game, entry.title].filter(value => value).join(" · ") || entry.detail || "")
     readonly property string stateLabel: liveNow
@@ -35,7 +36,7 @@ Item {
         radius: 13
         color: card.hasPetals ? (hover.hovered ? "#372537" : "#2b2030")
                               : (hover.hovered ? Theme.raised : Theme.surface)
-        border.color: card.hasPetals ? "#d17b9e" : card.entry.active ? Theme.strongBorder : Theme.border
+        border.color: card.hasPetals ? "#d17b9e" : (card.entry.active || card.entry.recovering) ? Theme.strongBorder : Theme.border
         Behavior on color { ColorAnimation { duration: Theme.quickMotion } }
 
         Rectangle {
@@ -45,7 +46,7 @@ Item {
             width: 3
             radius: 1.5
             color: card.stageTone
-            opacity: card.entry.active || card.liveNow ? 1 : 0
+            opacity: card.entry.active || card.entry.recovering || card.liveNow ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: Theme.quickMotion } }
         }
     }
@@ -466,46 +467,18 @@ Item {
                 }
             }
 
-            RowLayout {
+            StageProgressBar {
                 visible: card.showsProgress
                 Layout.alignment: Qt.AlignRight
-                spacing: 7
-
-                ProgressBar {
-                    id: progress
-                    Layout.preferredWidth: 91
-                    implicitHeight: 6
-                    from: 0
-                    to: 100
-                    value: card.showsProgress ? card.entry.progress : 0
-
-                    Accessible.name: qsTr("Прогресс обработки записи")
-
-                    background: Rectangle {
-                        radius: 3
-                        color: Theme.background
-                    }
-
-                    contentItem: Item {
-                        Rectangle {
-                            width: parent.width * progress.visualPosition
-                            height: parent.height
-                            radius: 3
-                            color: Theme.accent
-                            Behavior on width { NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
-                        }
-                    }
-                }
-
-                Label {
-                    Layout.minimumWidth: 44
-                    horizontalAlignment: Text.AlignRight
-                    text: qsTr("%1%").arg(Math.round(progress.value))
-                    color: Theme.accent
-                    font.family: Theme.bodyFont
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                }
+                barWidth: 91
+                barHeight: 6
+                value: typeof card.entry.progress === "number" ? card.entry.progress : -1
+                percentText: card.entry.progressText || (typeof card.entry.progress === "number" && card.entry.progress >= 0
+                    ? qsTr("%1%").arg(Number(card.entry.progress).toFixed(1)) : "")
+                labelMinWidth: 44
+                labelObjectName: "channelProgressPercentLabel"
+                animate: card.animateProgress
+                accessibleName: qsTr("Прогресс обработки записи")
             }
         }
     }

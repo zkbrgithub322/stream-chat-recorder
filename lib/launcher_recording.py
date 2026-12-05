@@ -11,9 +11,16 @@ import time
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 FIELDS = re.compile(r"(?<![a-z_])([a-z_]+)=(\S+)", re.IGNORECASE)
+CHAT_PART_RE = re.compile(r"^\[CHAT_PART\]\s+part=(\d+)\s+total=(\d+)(?:\s+file=(.+))?$", re.IGNORECASE)
+PROCESSING_CHAT_RE = re.compile(r"^===\s*Processing chat for:\s*(.+?)\s*===$", re.IGNORECASE)
 CAPTURE_STAGES = {"waiting", "checking", "recording", "reconnecting", "network_error", "retrying", "stalled"}
 TERMINAL_STAGES = {"cancelled", "ended", "incomplete", "error"}
 FINISHING_STAGES = {"stopping", "finalizing", "rendering", "compositing"} | TERMINAL_STAGES
+RECOVERY_STAGE_LABELS = {
+    "preparing": "Подготовка",
+    "rendering": "Рендер чата",
+    "compositing": "Сведение",
+}
 STATUS = {
     "waiting": (tr("Ожидание"), tr("Ожидание эфира")),
     "checking": (tr("Подключение"), tr("Проверяем доступность эфира")),
@@ -21,6 +28,7 @@ STATUS = {
     "retrying": (tr("Повтор"), tr("Повторное подключение к эфиру")),
     "finalizing": (tr("Сохранение"), tr("Готовим записанные части к обработке")),
     "stopping": (tr("Остановка"), tr("Завершаем подключение")),
+    "preparing": (tr("Подготовка"), tr("Готовим обработку чата")),
     "rendering": (tr("Рендер чата"), tr("Готовим видео чата · этап 1 из 2")),
     "compositing": (tr("Сведение"), tr("Накладываем чат · этап 2 из 2")),
     "cancelled": (tr("Отменено"), tr("Ожидание отменено. Видео не записано.")),
@@ -118,6 +126,8 @@ class RecordingState:
             if state in CHAT_LABELS:
                 self.chat = state, count, fields.get("archive", "unknown")
             return
+        if clean.startswith("[CHAT_PART] "):
+            return
 
         lower = clean.lower()
         transient = self._transient(lower)
@@ -141,6 +151,10 @@ class RecordingState:
             return
         if "финализация файла записи:" in lower or "finalizing recording file:" in lower:
             self.transition("finalizing", has_media=True)
+            return
+        if lower.startswith("[1/2]") and "embedding badges/emotes via python" in lower:
+            self.transition("rendering", has_media=True)
+            self.detail = tr("Загрузка значков и смайлов · этап 1 из 2")
             return
         if lower.startswith("[1/2]") and "failed" not in lower:
             self._progress("rendering", clean)
@@ -294,3 +308,151 @@ class RecordingState:
         if archive == "unavailable":
             chat += tr(" · архив недоступен")
         return tr('Видео · {0}  |  Диск · {1}\nЧат · {2}').format(video, disk, chat)
+
+
+@dataclass
+class RecoveryState:
+    """Track live stage, part index, and percent progress during session reprocessing."""
+
+    session_id: str
+    channel: str = ""
+    display_channel: str = ""
+    stage: str = "preparing"
+    progress: float = -1.0
+    part_index: int = 0
+    part_total: int = 0
+    part_name: str = ""
+    detail: str = ""
+    error_tail: list = field(default_factory=list)
+    log: deque = field(default_factory=lambda: deque(maxlen=600))
+
+    def __post_init__(self):
+        if not self.detail:
+            self.detail = tr("Подготовка к обработке чата")
+
+    def consume(self, line):
+        """Parse one CLI output line from `--process-session-id`."""
+        clean = ANSI.sub("", line).strip()
+        if not clean:
+            return
+        part_match = CHAT_PART_RE.match(clean)
+        if part_match:
+            self.part_index = int(part_match[1])
+            self.part_total = int(part_match[2])
+            self.part_name = (part_match[3] or "").strip()
+            self.stage = "preparing"
+            self.progress = -1.0
+            self.detail = tr("Подготовка к обработке чата")
+            return
+
+        self.error_tail.append(clean[-350:])
+        del self.error_tail[:-3]
+
+        lower = clean.lower()
+        transient = RecordingState._transient(lower)
+        if transient and self.log and RecordingState._transient(self.log[-1].lower()) == transient:
+            self.log[-1] = clean
+        else:
+            self.log.append(clean)
+
+        proc_match = PROCESSING_CHAT_RE.match(clean)
+        if proc_match:
+            fname = proc_match[1].strip()
+            if fname != self.part_name:
+                self.part_name = fname
+                if self.part_total <= 0 or self.part_index == 0:
+                    self.part_index += 1
+                self.stage = "preparing"
+                self.progress = -1.0
+                self.detail = tr("Подготовка к обработке чата")
+            return
+        if lower.startswith("converting chat for "):
+            self.stage = "preparing"
+            self.progress = -1.0
+            self.detail = tr("Конвертация чата")
+            return
+        if lower.startswith("converted chat json:"):
+            self.stage = "preparing"
+            self.progress = -1.0
+            self.detail = tr("Чат подготовлен · запуск рендера")
+            return
+        if "embedding badges/emotes via python" in lower or "using python-embedded chat assets" in lower:
+            self.stage = "rendering"
+            self.progress = -1.0
+            self.detail = tr("Загрузка значков и смайлов (автономный режим) · этап 1 из 2")
+            return
+        if lower.startswith("embedded chat assets via python tls:"):
+            self.stage = "rendering"
+            self.progress = -1.0
+            self.detail = tr("Запуск автономного рендера чата · этап 1 из 2")
+            return
+        if lower.startswith("[1/2]") and "failed" not in lower:
+            self.stage = "rendering"
+            if "loading emotes and badges" in lower:
+                self.progress = -1.0
+                self.detail = tr("Загрузка значков и смайлов · этап 1 из 2")
+            elif "chat render complete" in lower:
+                self.progress = 100.0
+                self.detail = tr("Видео чата готово · этап 1 из 2")
+            else:
+                match = re.search(r"(\d+(?:\.\d+)?)%", clean)
+                if match:
+                    self.progress = min(100.0, float(match[1]))
+                else:
+                    self.progress = -1.0
+                self.detail = tr("Готовим видео чата · этап 1 из 2")
+            return
+        if lower.startswith("[2/2]") and "failed" not in lower:
+            self.stage = "compositing"
+            if "compositing complete" in lower:
+                self.progress = 100.0
+                self.detail = tr("Сведение завершено · этап 2 из 2")
+            else:
+                match = re.search(r"(\d+(?:\.\d+)?)%", clean)
+                if match:
+                    self.progress = min(100.0, float(match[1]))
+                    _, _, rest = clean.partition("|")
+                    timing = " · ".join(
+                        part.strip() for part in rest.split("|")
+                        if part.strip() and "%" not in part
+                    )
+                    self.detail = tr("Этап 2 из 2 · {0}").format(timing) if timing else tr("Накладываем чат · этап 2 из 2")
+                elif "processed" in lower and "|" in clean:
+                    self.progress = -1.0
+                    _, _, after_colon = clean.partition(":")
+                    timing = " · ".join(
+                        part.strip() for part in after_colon.split("|")
+                        if part.strip() and "%" not in part
+                    )
+                    self.detail = tr("Этап 2 из 2 · {0}").format(timing) if timing else tr("Накладываем чат · этап 2 из 2")
+                else:
+                    self.progress = -1.0
+                    self.detail = tr("Накладываем чат · этап 2 из 2")
+            return
+
+    def snapshot(self):
+        """Return a serializable presentation snapshot without percentages in text badges."""
+        stage_label = tr(RECOVERY_STAGE_LABELS.get(self.stage, "Обработка"))
+        part_label = (
+            tr("Часть {0} из {1}").format(self.part_index, self.part_total)
+            if self.part_total > 1 and self.part_index > 0 else ""
+        )
+        base_detail = self.detail or tr("Идёт повторная обработка сессии")
+        stage_detail = f"{part_label} · {base_detail}" if part_label else base_detail
+        progress = round(self.progress, 1) if self.progress >= 0 else -1.0
+        progress_text = f"{progress:.1f}%" if progress >= 0 else ""
+        return {
+            "session_id": self.session_id,
+            "channel": self.channel,
+            "displayChannel": self.display_channel,
+            "stage": self.stage,
+            "stageLabel": stage_label,
+            "stageDetail": stage_detail,
+            "partLabel": part_label,
+            "partIndex": self.part_index,
+            "partTotal": self.part_total,
+            "partName": self.part_name,
+            "progress": progress,
+            "progressText": progress_text,
+            "indeterminate": progress < 0,
+        }

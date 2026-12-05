@@ -253,5 +253,20 @@
   "{0} · Обработка завершена": "{0} · Processing finished",
   "Не удалось сохранить автозапись для {0}. {1}": "Could not save auto-recording for {0}. {1}",
   "Автозапись для {0} включена.": "Auto-recording for {0} enabled.",
-  "Автозапись для {0} отключена.": "Auto-recording for {0} disabled."
+  "Автозапись для {0} отключена.": "Auto-recording for {0} disabled.",
+  "Готовим обработку чата": "Preparing chat processing",
+  "Подготовка к обработке чата": "Preparing chat processing",
+  "Конвертация чата": "Converting chat",
+  "Чат подготовлен · запуск рендера": "Chat ready · starting render",
+  "Загрузка значков и смайлов · этап 1 из 2": "Loading badges and emotes · stage 1 of 2",
+  "Загрузка значков и смайлов (автономный режим) · этап 1 из 2": "Loading badges and emotes (offline mode) · stage 1 of 2",
+  "Запуск автономного рендера чата · этап 1 из 2": "Starting offline chat render · stage 1 of 2",
+  "Видео чата готово · этап 1 из 2": "Chat video ready · stage 1 of 2",
+  "Сведение завершено · этап 2 из 2": "Compositing complete · stage 2 of 2",
+  "Этап 2 из 2 · {0}": "Stage 2 of 2 · {0}",
+  "Часть {0} из {1}": "Part {0} of {1}",
+  "Идёт повторная обработка сессии": "Reprocessing session",
+  "Сессия занята обработкой.": "Session is busy processing.",
+  "Повторная обработка · {0}": "Reprocessing · {0}",
+  "Повторная обработка завершена": "Reprocessing complete"
 }

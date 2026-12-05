@@ -35,7 +35,7 @@ QtObject {
             return warning
         if (["done", "ended"].indexOf(stage) !== -1)
             return success
-        if (["rendering", "compositing", "finalizing", "stopping"].indexOf(stage) !== -1)
+        if (["preparing", "rendering", "compositing", "finalizing", "stopping"].indexOf(stage) !== -1)
             return accent
         return muted
     }

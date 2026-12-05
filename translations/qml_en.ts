@@ -520,6 +520,14 @@ If the requested resolution is unavailable, an available one is used.</translati
             <source>Отключить чат</source>
             <translation>Disable chat</translation>
         </message>
+        <message>
+            <source>Идёт обработка сессий: %1 · Ctrl+J</source>
+            <translation>Processing sessions: %1 · Ctrl+J</translation>
+        </message>
+        <message>
+            <source>Обработка</source>
+            <translation>Processing</translation>
+        </message>
     </context>
     <context>
         <name>SessionCleanupDialog</name>
@@ -677,6 +685,10 @@ If the requested resolution is unavailable, an available one is used.</translati
         <message>
             <source>Закрыть</source>
             <translation>Close</translation>
+        </message>
+        <message>
+            <source>Обработка</source>
+            <translation>Processing</translation>
         </message>
     </context>
     <context>
@@ -939,6 +951,13 @@ If the requested resolution is unavailable, an available one is used.</translati
         <message>
             <source>Повторить</source>
             <translation>Retry</translation>
+        </message>
+    </context>
+    <context>
+        <name>StageProgressBar</name>
+        <message>
+            <source>Прогресс обработки</source>
+            <translation>Processing progress</translation>
         </message>
     </context>
 </TS>

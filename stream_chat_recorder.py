@@ -1380,7 +1380,9 @@ def process_chat_for_recording(finished_files, channel_name, chat_recorder, reco
         return result
 
     parts = []
+    total_parts = len(finished_files)
     for idx, file_path in enumerate(finished_files):
+        print(f"  [CHAT_PART] part={idx + 1} total={total_parts} file={os.path.basename(file_path)}", flush=True)
         try:
             if retry:
                 with tempfile.TemporaryDirectory(prefix=".stream-chat-",
