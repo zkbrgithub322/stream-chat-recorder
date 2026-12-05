@@ -19,12 +19,15 @@ import threading
 import time
 import urllib.request
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from itertools import chain
 
 if __package__:
+    from .chat_assets import prepare_embedded_chat_json
     from .connection_policy import redact_proxy_credentials
 else:
+    from chat_assets import prepare_embedded_chat_json
     from connection_policy import redact_proxy_credentials
 
 from lib.app_paths import data_dir, find_external_tool
@@ -1120,79 +1123,257 @@ def get_priority_creationflag(priority="Normal"):
     return flag | CREATE_NO_WINDOW
 
 
-def render_chat_video(chat_json_path, output_mp4_path, width=380, height=1080, framerate=30, generate_mask=True, font_size=None, priority="Normal", outline=True):
-    """Run TwitchDownloaderCLI chatrender on the given chat JSON with real-time percentage progress."""
-    cli_path = get_twitch_downloader_cli_path()
-    if not cli_path:
-        raise FileNotFoundError("TwitchDownloaderCLI.exe not found")
+_TD_ONLINE_FETCH_BLOCKED = False
 
-    cmd = [
-        cli_path, "chatrender",
-        "-i", os.path.abspath(chat_json_path),
-        "-o", os.path.abspath(output_mp4_path),
-        "-w", str(width),
-        "-h", str(height),
-        "--framerate", str(framerate),
-        "--collision", "Overwrite"
-    ]
-    ffmpeg_path = find_external_tool("ffmpeg")
-    if ffmpeg_path:
-        cmd.extend(["--ffmpeg-path", ffmpeg_path])
-    if outline:
-        cmd += ["--outline", "true", "--outline-size", "2"]
-    else:
-        cmd += ["--outline", "false"]
-    if font_size:
-        cmd += ["--font-size", str(font_size)]
-    if generate_mask:
-        cmd += ["--background-color", "#00000000", "--generate-mask"]
-    else:
-        cmd += ["--background-color", "#111111"]
+_FETCH_FAILURE_MARKERS = (
+    "getchatbadgesdata",
+    "getbits",
+    "getemotes",
+    "getthirdpartyemotes",
+    "fetchscaledimages",
+    "fetching images",
+    "httprequestexception",
+    "aggregateexception",
+    "argumentnullexception",
+    "nullreferenceexception",
+    "taskcanceledexception",
+    "socketexception",
+)
 
+_NON_FETCH_FAILURE_MARKERS = (
+    "json file does not exist",
+    "filenotfoundexception",
+    "directorynotfoundexception",
+    "unauthorizedaccessexception",
+    "jsonexception",
+    "commandline",
+)
+
+
+def _is_online_asset_fetch_failure(output_lines, saw_render_progress):
+    """Return True when TwitchDownloaderCLI likely crashed fetching remote chat assets."""
+    joined = "\n".join(output_lines or ()).lower()
+    if any(marker in joined for marker in _NON_FETCH_FAILURE_MARKERS) and "fetching images" not in joined:
+        return False
+    if not saw_render_progress:
+        return True
+    return any(marker in joined for marker in _FETCH_FAILURE_MARKERS)
+
+
+def _format_error_summary(returncode, output_lines):
+    """Build a concise multi-line diagnostic summary from captured CLI output."""
+    lines = [line.strip() for line in (output_lines or ()) if line and line.strip()]
+    if not lines:
+        return f"exit code {returncode}"
+    priority_lines = []
+    for line in lines:
+        low = line.lower()
+        if any(tok in low for tok in ("unhandled exception", "exception", "--->", "twitchdownloader", "error")):
+            if line not in priority_lines:
+                priority_lines.append(line)
+            if len(priority_lines) >= 4:
+                break
+    selected = priority_lines or lines[-4:]
+    summary = " | ".join(selected)
+    if len(summary) > 500:
+        summary = summary[:497] + "..."
+    return summary
+
+
+def _run_chatrender_subprocess(cmd, priority):
+    """Execute TwitchDownloaderCLI chatrender while streaming progress and capturing errors."""
     cflags = get_priority_creationflag(priority)
-    print(tr('\x1b[94m  [1/2] Rendering chat overlay ({0}x{1} @ {2}fps | Приоритет: {3})...\x1b[0m').format(width, height, framerate, priority))
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0, creationflags=cflags)
 
     buf = b""
     last_pct = -1
     bar_len = 20
-    while True:
-        chunk = p.stdout.read(64)
-        if not chunk:
-            break
-        buf += chunk
-        while b"\r" in buf or b"\n" in buf:
-            idx_r = buf.find(b"\r")
-            idx_n = buf.find(b"\n")
-            indices = [i for i in [idx_r, idx_n] if i != -1]
-            idx = min(indices)
-            line = buf[:idx].decode("utf-8", errors="replace").strip()
-            buf = buf[idx + 1:]
+    saw_render_progress = False
+    tail_lines = deque(maxlen=30)
+    important_lines = []
 
-            if "Fetching Images" in line:
-                sys.stdout.write("\r\033[96m  [1/2] Chat render: Loading emotes and badges...             \033[0m\n")
-                sys.stdout.flush()
-            elif "Rendering Video" in line:
-                m = re.search(r"Rendering Video\s+(\d+)%", line)
-                if m:
-                    pct = int(m.group(1))
-                    if pct != last_pct:
-                        last_pct = pct
-                        filled = max(0, min(bar_len, int(bar_len * pct / 100.0)))
-                        bar = "=" * filled + "-" * (bar_len - filled)
-                        sys.stdout.write(f"\r\033[96m  [1/2] Chat render: [{bar}] {pct:3d}%\033[0m\n")
-                        sys.stdout.flush()
+    def _handle_line(line):
+        nonlocal last_pct, saw_render_progress
+        if not line:
+            return
+        if "Fetching Images" in line:
+            tail_lines.append(line)
+            if len(important_lines) < 12 and line not in important_lines:
+                important_lines.append(line)
+            sys.stdout.write("\r\033[96m  [1/2] Chat render: Loading emotes and badges...             \033[0m\n")
+            sys.stdout.flush()
+            return
+        if "Rendering Video" in line:
+            saw_render_progress = True
+            m = re.search(r"Rendering Video\s+(\d+)%", line)
+            if m:
+                pct = int(m.group(1))
+                if pct != last_pct:
+                    last_pct = pct
+                    filled = max(0, min(bar_len, int(bar_len * pct / 100.0)))
+                    bar = "=" * filled + "-" * (bar_len - filled)
+                    sys.stdout.write(f"\r\033[96m  [1/2] Chat render: [{bar}] {pct:3d}%\033[0m\n")
+                    sys.stdout.flush()
+            return
+        tail_lines.append(line)
+        low = line.lower()
+        if any(k in low for k in ("exception", "error", "failed", "twitchdownloadercore")):
+            if len(important_lines) < 12 and line not in important_lines:
+                important_lines.append(line)
 
-    p.wait()
-    p.stdout.close()
-    if p.returncode != 0:
-        logger.error(f"chatrender failed (code {p.returncode})")
-        print(f"\n\033[91m  [1/2] Chat render failed (code {p.returncode})\033[0m")
-        return False
+    try:
+        while True:
+            chunk = p.stdout.read(64)
+            if not chunk:
+                if buf:
+                    _handle_line(buf.decode("utf-8", errors="replace").strip())
+                    buf = b""
+                break
+            buf += chunk
+            while b"\r" in buf or b"\n" in buf:
+                idx_r = buf.find(b"\r")
+                idx_n = buf.find(b"\n")
+                indices = [i for i in (idx_r, idx_n) if i != -1]
+                idx = min(indices)
+                line = buf[:idx].decode("utf-8", errors="replace").strip()
+                buf = buf[idx + 1:]
+                _handle_line(line)
+        p.wait()
+    finally:
+        if p.stdout is not None:
+            try:
+                p.stdout.close()
+            except OSError:
+                pass
 
-    sys.stdout.write(f"\r\033[92m  [1/2] Chat render complete: [{'=' * bar_len}] 100%\033[0m                  \n")
-    sys.stdout.flush()
-    return True
+    combined = list(important_lines)
+    seen = set(combined)
+    for line in tail_lines:
+        if line not in seen:
+            combined.append(line)
+            seen.add(line)
+    return p.returncode, combined[-30:], saw_render_progress
+
+
+def render_chat_video(
+    chat_json_path,
+    output_mp4_path,
+    width=380,
+    height=1080,
+    framerate=30,
+    generate_mask=True,
+    font_size=None,
+    priority="Normal",
+    outline=True,
+    *,
+    proxy=None,
+    log_callback=None,
+):
+    """Run TwitchDownloaderCLI chatrender on the given chat JSON with automatic offline fallback."""
+    global _TD_ONLINE_FETCH_BLOCKED
+    cli_path = get_twitch_downloader_cli_path()
+    if not cli_path:
+        raise FileNotFoundError("TwitchDownloaderCLI.exe not found")
+
+    ffmpeg_path = find_external_tool("ffmpeg")
+    abs_out = os.path.abspath(output_mp4_path)
+    out_stem, out_ext = os.path.splitext(abs_out)
+    mask_path = f"{out_stem}_mask{out_ext}"
+
+    def _emit_log(msg):
+        if log_callback is not None:
+            try:
+                log_callback(msg)
+            except Exception:
+                pass
+
+    def _remove_stale_render_outputs():
+        for stale_path in (abs_out, mask_path):
+            if stale_path and os.path.isfile(stale_path):
+                try:
+                    os.remove(stale_path)
+                except OSError:
+                    pass
+
+    def _has_valid_output():
+        return os.path.isfile(abs_out) and os.path.getsize(abs_out) > 0
+
+    def _build_cmd(input_json_path, *, offline=False):
+        built = [
+            cli_path, "chatrender",
+            "-i", os.path.abspath(input_json_path),
+            "-o", abs_out,
+            "-w", str(width),
+            "-h", str(height),
+            "--framerate", str(framerate),
+            "--collision", "Overwrite",
+        ]
+        if ffmpeg_path:
+            built.extend(["--ffmpeg-path", ffmpeg_path])
+        if outline:
+            built += ["--outline", "true", "--outline-size", "2"]
+        else:
+            built += ["--outline", "false"]
+        if font_size:
+            built += ["--font-size", str(font_size)]
+        if generate_mask:
+            built += ["--background-color", "#00000000", "--generate-mask"]
+        else:
+            built += ["--background-color", "#111111"]
+        if offline and "--offline" not in built:
+            built += ["--offline"]
+        return built
+
+    def _finish_success():
+        bar_len = 20
+        sys.stdout.write(f"\r\033[92m  [1/2] Chat render complete: [{'=' * bar_len}] 100%\033[0m                  \n")
+        sys.stdout.flush()
+        return True
+
+    print(tr('\x1b[94m  [1/2] Rendering chat overlay ({0}x{1} @ {2}fps | Приоритет: {3})...\x1b[0m').format(width, height, framerate, priority))
+
+    if not _TD_ONLINE_FETCH_BLOCKED:
+        cmd = _build_cmd(chat_json_path, offline=False)
+        rc, output_lines, saw_render_progress = _run_chatrender_subprocess(cmd, priority)
+        if rc == 0 and _has_valid_output():
+            return _finish_success()
+
+        summary = _format_error_summary(rc, output_lines)
+        logger.error("chatrender failed (code %s): %s", rc, summary)
+        _emit_log(f"chatrender failed (code {rc}): {summary}")
+        print(f"\n\033[91m  [1/2] Chat render failed (code {rc}): {summary}\033[0m")
+
+        if not _is_online_asset_fetch_failure(output_lines, saw_render_progress):
+            return False
+
+        _TD_ONLINE_FETCH_BLOCKED = True
+        msg = "TwitchDownloaderCLI online asset fetch failed; embedding badges/emotes via Python and retrying offline."
+        logger.warning(msg)
+        _emit_log(msg)
+        print(f"\033[93m  [1/2] {msg}\033[0m")
+    else:
+        _emit_log("Using Python-embedded chat assets and TwitchDownloaderCLI offline mode.")
+
+    _remove_stale_render_outputs()
+    with tempfile.TemporaryDirectory(prefix="scr_chat_embed_") as tmp_dir:
+        embedded_json = os.path.join(tmp_dir, "embedded_chat.json")
+        prepare_embedded_chat_json(
+            chat_json_path,
+            embedded_json,
+            proxy=proxy,
+            log_callback=_emit_log,
+        )
+        offline_cmd = _build_cmd(embedded_json, offline=True)
+        rc_off, off_lines, _ = _run_chatrender_subprocess(offline_cmd, priority)
+
+    if rc_off == 0 and _has_valid_output():
+        return _finish_success()
+
+    off_summary = _format_error_summary(rc_off, off_lines)
+    logger.error("Offline chatrender failed (code %s): %s", rc_off, off_summary)
+    _emit_log(f"Offline chatrender failed (code {rc_off}): {off_summary}")
+    print(f"\n\033[91m  [1/2] Offline chatrender failed (code {rc_off}): {off_summary}\033[0m")
+    return False
 
 
 def sanitize_mpegts_timestamps(file_path: str):

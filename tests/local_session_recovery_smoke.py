@@ -78,7 +78,10 @@ class OfflineRenderProcesses:
             self.comments.append([(item["_id"], item["content_offset_seconds"]) for item in data["comments"]])
             assert command.count("--ffmpeg-path") == 1, command
             assert command[command.index("--ffmpeg-path") + 1] == self.ffmpeg, command
-            command = [*command, "--offline", "true", "--temp-path", str(self.directory)]
+            extra = ["--temp-path", str(self.directory)]
+            if "--offline" not in command:
+                extra = ["--offline", "true", *extra]
+            command = [*command, *extra]
         return subprocess.Popen(command, *args, **kwargs)
 
 

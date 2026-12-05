@@ -1274,7 +1274,9 @@ def process_chat_for_recording(finished_files, channel_name, chat_recorder, reco
                 generate_mask=(layout == "overlay"),
                 font_size=render_font_size,
                 priority=priority,
-                outline=outline
+                outline=outline,
+                proxy=proxy,
+                log_callback=_log,
             )
             if not rendered or not os.path.isfile(chat_mp4) or not os.path.getsize(chat_mp4):
                 _log("ERROR: Chat render failed or chat_mp4 was not produced.")

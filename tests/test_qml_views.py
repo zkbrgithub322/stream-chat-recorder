@@ -245,7 +245,7 @@ class QuickViewsTests(unittest.TestCase):
                             releases = launcher.releaseNotes
                             current = [entry["version"] for entry in releases if entry["current"]]
                             self.assertEqual(current, [f"v{launcher.version}"])
-                            self.assertEqual(len(releases), 5)
+                            self.assertEqual(len(releases), 6)
 
                             view = dialog.findChild(QObject, "releaseTimeline")
                             self.assertIsNotNone(view)

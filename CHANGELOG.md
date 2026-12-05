@@ -1,5 +1,9 @@
 # Release notes
 
+## [v1.1.4] — 2026-12-05
+
+- Fixed a chat rendering failure where TwitchDownloader exited without creating a chat video after receiving empty badge or emote responses from Twitch. When that happens, the app now fetches badges and emotes itself, completes rendering in offline mode, and records detailed renderer errors in the log.
+
 ## [v1.1.3] — 2026-12-03
 
 - Fixed menu icons disappearing after closing and reopening the channel actions or Sessions cleanup menu.
