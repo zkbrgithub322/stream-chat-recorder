@@ -1,6 +1,8 @@
 import base64
+import contextlib
 import io
 import json
+import logging
 from pathlib import Path
 import tempfile
 import unittest
@@ -232,6 +234,56 @@ class ChatRenderFallbackTests(unittest.TestCase):
             ):
                 self.assertTrue(chat_recorder.render_chat_video(str(chat_json), str(out_mp4)))
                 self.assertTrue(chat_recorder._TD_ONLINE_FETCH_BLOCKED)
+
+    def test_online_asset_fallback_avoids_duplicate_lines_and_error_logs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            chat_json = root / "chat.json"
+            chat_json.write_text('{"comments": [], "embeddedData": {}}', encoding="utf-8")
+            out_mp4 = root / "out_chat.mp4"
+            logs = []
+
+            badge_crash_output = (
+                "TwitchDownloaderCLI 1.56.5\n"
+                "[STATUS] - Fetching Images [1/2]\n"
+                "Unhandled exception. System.AggregateException: One or more errors occurred. "
+                "(Value cannot be null. (Parameter 'source'))\n"
+                " ---> System.ArgumentNullException: Value cannot be null. (Parameter 'source')\n"
+                "   at TwitchDownloaderCore.TwitchHelper.GetChatBadgesData(List`1 comments, Int32 streamerId)\n"
+            )
+
+            def fake_prepare(src, dst, **_kwargs):
+                Path(dst).write_text('{"comments": [], "embeddedData": {}}', encoding="utf-8")
+                return {"badges": 1, "first_party": 0, "third_party": 0, "bits": 0}
+
+            def fake_popen(cmd, **kwargs):
+                out_arg = cmd[cmd.index("-o") + 1]
+                if "--offline" in cmd:
+                    return _FakeRenderProcess(0, "[STATUS] - Rendering Video 100%\n", write_output_to=out_arg)
+                return _FakeRenderProcess(-532462766, badge_crash_output)
+
+            stdout_buf = io.StringIO()
+            with (
+                patch.object(chat_recorder, "get_twitch_downloader_cli_path", return_value="TwitchDownloaderCLI.exe"),
+                patch.object(chat_recorder, "find_external_tool", return_value="ffmpeg.exe"),
+                patch.object(chat_recorder.subprocess, "Popen", side_effect=fake_popen),
+                patch.object(chat_recorder, "prepare_embedded_chat_json", side_effect=fake_prepare),
+                contextlib.redirect_stdout(stdout_buf),
+                self.assertLogs(chat_recorder.logger, level="INFO") as captured_logs,
+            ):
+                ok = chat_recorder.render_chat_video(
+                    str(chat_json),
+                    str(out_mp4),
+                    log_callback=logs.append,
+                )
+
+            self.assertTrue(ok)
+            self.assertTrue(all(rec.levelno < logging.WARNING for rec in captured_logs.records))
+            self.assertEqual(sum("embedding badges/emotes via Python" in line for line in logs), 1)
+            self.assertEqual(sum("GetChatBadgesData" in line for line in logs), 1)
+            out_text = stdout_buf.getvalue()
+            self.assertNotIn("Chat render failed", out_text)
+            self.assertNotIn("embedding badges/emotes via Python", out_text)
 
 
 class ChatAssetsEmbeddingTests(unittest.TestCase):

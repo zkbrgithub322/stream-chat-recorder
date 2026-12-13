@@ -1339,18 +1339,22 @@ def render_chat_video(
             return _finish_success()
 
         summary = _format_error_summary(rc, output_lines)
-        logger.error("chatrender failed (code %s): %s", rc, summary)
-        _emit_log(f"chatrender failed (code {rc}): {summary}")
-        print(f"\n\033[91m  [1/2] Chat render failed (code {rc}): {summary}\033[0m")
-
         if not _is_online_asset_fetch_failure(output_lines, saw_render_progress):
+            logger.error("chatrender failed (code %s): %s", rc, summary)
+            _emit_log(f"chatrender failed (code {rc}): {summary}")
+            if log_callback is None:
+                print(f"\n\033[91m  [1/2] Chat render failed (code {rc}): {summary}\033[0m")
             return False
 
         _TD_ONLINE_FETCH_BLOCKED = True
+        logger.info("chatrender online fetch failed (code %s): %s", rc, summary)
+        _emit_log(f"TwitchDownloaderCLI online fetch failed (code {rc}): {summary}")
         msg = "TwitchDownloaderCLI online asset fetch failed; embedding badges/emotes via Python and retrying offline."
-        logger.warning(msg)
-        _emit_log(msg)
-        print(f"\033[93m  [1/2] {msg}\033[0m")
+        logger.info(msg)
+        if log_callback is not None:
+            _emit_log(f"[1/2] {msg}")
+        else:
+            print(f"\033[93m  [1/2] {msg}\033[0m")
     else:
         _emit_log("Using Python-embedded chat assets and TwitchDownloaderCLI offline mode.")
 
@@ -1372,7 +1376,8 @@ def render_chat_video(
     off_summary = _format_error_summary(rc_off, off_lines)
     logger.error("Offline chatrender failed (code %s): %s", rc_off, off_summary)
     _emit_log(f"Offline chatrender failed (code {rc_off}): {off_summary}")
-    print(f"\n\033[91m  [1/2] Offline chatrender failed (code {rc_off}): {off_summary}\033[0m")
+    if log_callback is None:
+        print(f"\n\033[91m  [1/2] Offline chatrender failed (code {rc_off}): {off_summary}\033[0m")
     return False
 
 
@@ -1485,8 +1490,11 @@ def build_composite_filter(
         x_expr = str(overlay_x) if overlay_x is not None else f"W-{cw}-20"
         y_expr = str(overlay_y) if overlay_y is not None else "20"
         has_backing = (opacity is not None and opacity > 0)
-        chat_prep = "[1:v][2:v]alphamerge[chat];" if has_mask else ""
-        chat_node = "[chat]" if has_mask else "[1:v]"
+        if has_mask:
+            chat_prep = "[1:v][2:v]alphamerge,tpad=stop_mode=clone:stop=-1[chat];"
+        else:
+            chat_prep = "[1:v]tpad=stop_mode=clone:stop=-1[chat];"
+        chat_node = "[chat]"
 
         if has_backing:
             alpha = round(max(0.01, min(1.0, float(opacity) / 100.0)), 2)
@@ -1500,17 +1508,29 @@ def build_composite_filter(
                 f"[to_dim]crop=w='min(in_w-x,{cw})':h='min(in_h-y,{ch})':x='{crop_x}':y='{crop_y}',"
                 f"lutyuv=y=val*{dim_factor}:u=(val-128)*{dim_factor}+128:v=(val-128)*{dim_factor}+128[dimmed];"
                 f"{chat_prep}"
-                f"[dimmed]{chat_node}overlay=0:0:eof_action=repeat:format=yuv420[chat_box];"
-                f"[base_orig][chat_box]overlay={x_expr}:{y_expr}:eof_action=repeat:format=yuv420[out]"
+                f"[dimmed]{chat_node}overlay=0:0:shortest=1:format=yuv420[chat_box];"
+                f"[base_orig][chat_box]overlay={x_expr}:{y_expr}:shortest=1:format=yuv420[out]"
             )
         return (
             f"{norm_filter}"
             f"{chat_prep}"
-            f"[v_norm]{chat_node}overlay={x_expr}:{y_expr}:eof_action=repeat:format=yuv420[out]"
+            f"[v_norm]{chat_node}overlay={x_expr}:{y_expr}:shortest=1:format=yuv420[out]"
         )
 
     if layout == "side":
-        return f"{norm_filter}[v_norm][1:v]hstack=inputs=2,format=yuv420p[out]"
+        if chat_width and int(chat_width) > 0:
+            cw_int = int(chat_width)
+            return (
+                f"[0:v]scale={tw}:{th},format=yuv420p,"
+                f"pad=w={tw + cw_int}:h={th}:x=0:y=0:color=black[v_pad];"
+                f"[1:v]scale={cw_int}:{th},tpad=stop_mode=clone:stop=-1[chat];"
+                f"[v_pad][chat]overlay={tw}:0:shortest=1:format=yuv420[out]"
+            )
+        return (
+            f"{norm_filter}"
+            f"[1:v]tpad=stop_mode=clone:stop=-1[chat];"
+            f"[v_norm][chat]hstack=inputs=2:shortest=1,format=yuv420p[out]"
+        )
 
     raise ValueError(f"Unknown layout: {layout}")
 
@@ -1523,9 +1543,9 @@ def composite_chat_onto_video(video_path, chat_video_path, output_path, layout="
     """
     vcodec_args, enc_label, is_hardware = select_video_encoder(ffmpeg_bin)
 
-    # Audio encoding args: re-encode to clean AAC and resample discontinuities
-    # so corrupt live stream ADTS headers never crash the muxer.
-    acodec_args = ["-c:a", "aac", "-b:a", "192k", "-af", "aresample=async=1"]
+    # Audio encoding args: re-encode to clean stereo AAC and resample discontinuities
+    # so corrupt live stream ADTS headers and mono/stereo slate transitions never break the muxer.
+    acodec_args = ["-c:a", "aac", "-b:a", "192k", "-ac", "2", "-af", "aresample=async=1"]
 
     has_mask = bool(layout == "overlay" and mask_path and os.path.isfile(mask_path))
     filter_str = build_composite_filter(
@@ -1558,6 +1578,8 @@ def composite_chat_onto_video(video_path, chat_video_path, output_path, layout="
             "-filter_complex", filter_str,
             "-map", "[out]",
             "-map", "0:a?",
+            "-fps_mode:v", "vfr",
+            "-enc_time_base:v", "1/90000",
             *pass_vcodec_args,
             *acodec_args,
             "-progress", "pipe:1", "-nostats",
